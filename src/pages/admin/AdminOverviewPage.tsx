@@ -87,7 +87,7 @@ export function AdminOverviewPage() {
     startOfToday.setHours(0, 0, 0, 0);
     const ordersToday = orders.filter((o) => safeTimestampMs(o.createdAt) >= startOfToday.getTime()).length;
     const awaitingReview = filteredOrders.filter((o) =>
-      ['reference_submitted', 'under_review', 'not_started', 'instructions_shown'].includes(o.paymentStatus) &&
+      ['pending_review', 'reference_submitted', 'under_review', 'not_started', 'instructions_shown'].includes(o.paymentStatus) &&
       o.orderStatus !== 'cancelled'
     ).length;
     const verifiedPaid = filteredOrders.filter((o) => o.paymentStatus === 'verified');
@@ -301,7 +301,7 @@ export function AdminOverviewPage() {
               {formatBytes(metrics.usedBytes)}
             </p>
             <p className="m-0 mt-1 text-[11.5px] text-[#7f786b]">
-              {assets.length} tracked file{assets.length === 1 ? '' : 's'}. Provider total quota is unavailable via the client SDK.
+              {assets.length} tracked file{assets.length === 1 ? '' : 's'} in <span className="text-[#a69e90]">form-fit-media</span>. Check Storage for live bucket totals.
             </p>
           </div>
           <div className="flex flex-col justify-between border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5 sm:col-span-2 xl:col-span-4">

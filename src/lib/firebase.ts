@@ -6,13 +6,16 @@ import firebaseAppletConfig from '../../firebase-applet-config.json';
 
 const viteEnv = import.meta.env as Record<string, string | undefined>;
 
+const resolvedStorageBucket =
+  viteEnv.VITE_FIREBASE_STORAGE_BUCKET?.trim() || firebaseAppletConfig.storageBucket || '';
+
 const firebaseConfig = {
   apiKey: viteEnv.VITE_FIREBASE_API_KEY?.trim() || firebaseAppletConfig.apiKey,
   authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN?.trim() || firebaseAppletConfig.authDomain,
   projectId: viteEnv.VITE_FIREBASE_PROJECT_ID?.trim() || firebaseAppletConfig.projectId,
   appId: viteEnv.VITE_FIREBASE_APP_ID?.trim() || firebaseAppletConfig.appId,
   firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId,
-  storageBucket: firebaseAppletConfig.storageBucket,
+  storageBucket: resolvedStorageBucket,
   messagingSenderId: firebaseAppletConfig.messagingSenderId,
 };
 
@@ -20,11 +23,25 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
+function initOptionalStorage() {
+  try {
+    if (!resolvedStorageBucket) return null;
+    return getStorage(
+      app,
+      resolvedStorageBucket.startsWith('gs://')
+        ? resolvedStorageBucket
+        : `gs://${resolvedStorageBucket}`
+    );
+  } catch (err) {
+    console.warn('Firebase Storage initialization skipped:', err);
+    return null;
+  }
+}
+export const storage = initOptionalStorage();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const FIREBASE_STORAGE_BUCKET = firebaseConfig.storageBucket || '';
+export const FIREBASE_STORAGE_BUCKET = resolvedStorageBucket;
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 export const BOOTSTRAPPED_OWNER_EMAIL = 'formandfit17@gmail.com';
 

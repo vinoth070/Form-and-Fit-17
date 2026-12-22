@@ -103,21 +103,42 @@ export function buildWhatsAppLink(whatsappDigits: string, message: string): stri
 }
 
 export function buildOrderWhatsAppMessage(order: OrderRecord): string {
-  const lines = order.items.map(
-    (item) =>
-      `• ${item.name} (Size: ${item.size}${item.color ? `, ${item.color}` : ''}) x${item.quantity} — ${formatInr(item.lineTotalInr)}`
+  const lines = order.items.map((item) => {
+    const variantParts = [`Size: ${item.size}`];
+    if (item.color) variantParts.push(`Variant: ${item.color}`);
+    return `• ${item.name} (${variantParts.join(', ')}) — Qty ${item.quantity} × ${formatInr(item.unitPriceInr)} = ${formatInr(item.lineTotalInr)}`;
+  });
+
+  const summaryLines = [
+    `Subtotal: ${formatInr(order.subtotalInr)}`,
+  ];
+  if (order.discountInr > 0) {
+    summaryLines.push(
+      `Discount${order.couponCode ? ` (${order.couponCode})` : ''}: -${formatInr(order.discountInr)}`
+    );
+  }
+  summaryLines.push(
+    `Delivery Charges: ${order.shippingFeeInr > 0 ? formatInr(order.shippingFeeInr) : 'Free'}`
   );
+  summaryLines.push(`Final Total: ${formatInr(order.totalInr)} (INR)`);
+
+  const contactLines = [`Customer: ${order.customerName}`];
+  if (order.customerPhone) contactLines.push(`Phone: ${order.customerPhone}`);
+  if (order.customerEmail) contactLines.push(`Email: ${order.customerEmail}`);
+  contactLines.push(`City: ${order.shippingAddress.city}, ${order.shippingAddress.state} - ${order.shippingAddress.postalCode}`);
+
   return [
-    `Hello FORM & FIT,`,
+    `FORM & FIT MEN'S WEAR`,
     `Order Reference: ${order.publicOrderNumber}`,
-    `Customer: ${order.customerName}`,
-    `City: ${order.shippingAddress.city}, ${order.shippingAddress.state}`,
+    ``,
+    ...contactLines,
     ``,
     `Items:`,
     ...lines,
     ``,
-    `Total Amount: ${formatInr(order.totalInr)} (INR)`,
+    ...summaryLines,
     `Payment Status: ${PAYMENT_STATUS_LABEL[order.paymentStatus]}`,
+    ``,
     `Please confirm availability and share UPI payment details.`,
   ].join('\n');
 }
@@ -141,6 +162,7 @@ export function buildUpiIntentUri(params: {
 export const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
   not_started: 'Awaiting Payment',
   instructions_shown: 'Payment Instructions Shown',
+  pending_review: 'Pending Review',
   reference_submitted: 'Submitted — Awaiting Verification',
   under_review: 'Under Review',
   verified: 'Verified Paid',
@@ -163,6 +185,7 @@ export function paymentStatusColor(status: PaymentStatus): string {
   switch (status) {
     case 'verified':
       return 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300';
+    case 'pending_review':
     case 'reference_submitted':
     case 'under_review':
       return 'border-amber-400/45 bg-amber-400/12 text-amber-200';
@@ -214,9 +237,13 @@ export async function compressImageFile(
   maxWidth = 1400,
   quality = 0.84
 ): Promise<{ blob: Blob; mimeType: string; width: number; height: number }> {
-  const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+  const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
   if (!allowed.includes(file.type)) {
-    throw new Error('Only JPEG, PNG, and WebP images are supported.');
+    throw new Error('Only JPEG, PNG, WEBP, and AVIF images are supported.');
+  }
+  // Preserve AVIF files as-is because browser canvas encoders frequently lack AVIF output support.
+  if (file.type === 'image/avif') {
+    return { blob: file, mimeType: 'image/avif', width: 0, height: 0 };
   }
   const bitmap = await createImageBitmap(file);
   const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;

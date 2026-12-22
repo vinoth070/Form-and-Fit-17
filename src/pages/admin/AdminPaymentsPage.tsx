@@ -6,7 +6,7 @@ import {
   fetchAllPaymentSubmissionsAdmin,
   reviewPaymentSubmission,
 } from '../../lib/firestoreService';
-import { formatDateTime, formatInr, safeTimestampMs } from '../../lib/format';
+import { formatDateTime, formatInr, PAYMENT_STATUS_LABEL, safeTimestampMs } from '../../lib/format';
 import type { OrderRecord, PaymentSubmissionRecord } from '../../types/commerce';
 
 export function AdminPaymentsPage() {
@@ -15,6 +15,7 @@ export function AdminPaymentsPage() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -46,6 +47,10 @@ export function AdminPaymentsPage() {
     setNotice(null);
     const order = orders.find((o) => o.id === sub.orderId);
     if (!order) return setError('Associated order not found.');
+    if (decision === 'verified' && sub.verificationStatus === 'verified') {
+      return setError('This payment reference is already verified.');
+    }
+    setReviewingId(sub.id);
     try {
       await reviewPaymentSubmission({
         submission: sub,
@@ -57,6 +62,8 @@ export function AdminPaymentsPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to review payment.');
+    } finally {
+      setReviewingId(null);
     }
   };
 
@@ -99,9 +106,14 @@ export function AdminPaymentsPage() {
                     Expected: {formatInr(sub.expectedAmountInr)} · Submitted: {formatInr(sub.submittedAmountInr)}
                     {sub.payerName ? ` · Payer: ${sub.payerName}` : ''}
                   </p>
+                  {(sub.customerName || sub.customerPhone || sub.customerEmail) && (
+                    <p className="m-0 mt-1 text-[12px] text-[#a69e90]">
+                      Customer: {[sub.customerName, sub.customerPhone, sub.customerEmail].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
                 </div>
                 <span className="border border-[rgba(243,237,226,0.2)] px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[#f3ede2]">
-                  {sub.verificationStatus}
+                  {PAYMENT_STATUS_LABEL[sub.verificationStatus as keyof typeof PAYMENT_STATUS_LABEL] || sub.verificationStatus}
                 </span>
               </div>
 
@@ -131,24 +143,28 @@ export function AdminPaymentsPage() {
                 />
                 <button
                   type="button"
+                  disabled={reviewingId === sub.id || sub.verificationStatus === 'verified'}
                   onClick={() => handleReview(sub, 'verified')}
-                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 border border-emerald-500/50 bg-emerald-500/15 px-4 text-[11px] font-semibold uppercase tracking-[0.1em] text-emerald-200"
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 border border-emerald-500/50 bg-emerald-500/15 px-4 text-[11px] font-semibold uppercase tracking-[0.1em] text-emerald-200 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <CheckCircle2 size={14} />
-                  <span>Verify Paid</span>
+                  <span>{reviewingId === sub.id ? 'Saving...' : sub.verificationStatus === 'verified' ? 'Verified' : 'Verify Paid'}</span>
                 </button>
                 <button
                   type="button"
+                  disabled={reviewingId === sub.id}
                   onClick={() => handleReview(sub, 'rejected')}
-                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 border border-rose-500/50 bg-rose-500/15 px-4 text-[11px] font-semibold uppercase tracking-[0.1em] text-rose-200"
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 border border-rose-500/50 bg-rose-500/15 px-4 text-[11px] font-semibold uppercase tracking-[0.1em] text-rose-200 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <XCircle size={14} />
-                  <span>Reject</span>
+                  <span>{reviewingId === sub.id ? 'Saving...' : 'Reject'}</span>
                 </button>
               </div>
               {sub.reviewedBy && (
                 <p className="m-0 mt-3 text-[11.5px] text-[#7f786b]">
-                  Last reviewed by {sub.reviewedBy}{sub.reviewNote ? ` — "${sub.reviewNote}"` : ''}
+                  Last reviewed by {sub.reviewedBy}
+                  {sub.reviewedAt ? ` on ${formatDateTime(sub.reviewedAt)}` : ''}
+                  {sub.reviewNote ? ` — "${sub.reviewNote}"` : ''}
                 </p>
               )}
             </div>

@@ -1,0 +1,168 @@
+import {
+  getAdminFirestore,
+  getSupabaseStoragePublicUrl,
+  isConfigError,
+  verifyOwnerOrAdminRequest,
+} from '../../server/firebaseAdmin';
+import { getSupabaseAdminClient } from '../../server/supabaseAdmin';
+
+const BUCKET = 'form-fit-media';
+const FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other'] as const;
+type FolderName = (typeof FOLDERS)[number];
+
+interface BucketObjectInfo {
+  path: string;
+  folder: FolderName;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  isImage: boolean;
+  updatedAt: string | null;
+  publicUrl: string | null;
+}
+
+export default async function handler(req: any, res: any) {
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method not allowed.' });
+  }
+
+  const authResult = await verifyOwnerOrAdminRequest(req);
+  if (!authResult.ok) {
+    return res.status(authResult.status).json({ error: authResult.error });
+  }
+
+  try {
+    const supabaseAdmin = getSupabaseAdminClient();
+    const byFolder: Record<FolderName, { count: number; imageCount: number; bytes: number }> = {
+      products: { count: 0, imageCount: 0, bytes: 0 },
+      'payment-qr': { count: 0, imageCount: 0, bytes: 0 },
+      banners: { count: 0, imageCount: 0, bytes: 0 },
+      categories: { count: 0, imageCount: 0, bytes: 0 },
+      other: { count: 0, imageCount: 0, bytes: 0 },
+    };
+
+    const objects: BucketObjectInfo[] = [];
+    const folderErrors: string[] = [];
+    let usedBytes = 0;
+    let imageCount = 0;
+    let truncated = false;
+
+    for (const folder of FOLDERS) {
+      let offset = 0;
+      const pageSize = 100;
+      const maxPerFolder = 10000;
+      while (offset < maxPerFolder) {
+        const { data, error } = await supabaseAdmin.storage.from(BUCKET).list(folder, {
+          limit: pageSize,
+          offset,
+          sortBy: { column: 'created_at', order: 'desc' },
+        });
+        if (error) {
+          console.error(`Supabase list failed for folder "${folder}":`, error.message);
+          folderErrors.push(folder);
+          break;
+        }
+        if (!data || data.length === 0) break;
+
+        for (const item of data) {
+          if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) {
+            continue;
+          }
+          const sizeBytes = Number((item.metadata as { size?: number } | null)?.size) || 0;
+          const mimeType = String(
+            (item.metadata as { mimetype?: string } | null)?.mimetype || 'application/octet-stream'
+          );
+          const isImage =
+            mimeType.toLowerCase().startsWith('image/') ||
+            /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(item.name);
+          const storagePath = `${folder}/${item.name}`;
+          const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(storagePath);
+
+          usedBytes += sizeBytes;
+          if (isImage) imageCount += 1;
+          byFolder[folder].count += 1;
+          if (isImage) byFolder[folder].imageCount += 1;
+          byFolder[folder].bytes += sizeBytes;
+          objects.push({
+            path: storagePath,
+            folder,
+            name: item.name,
+            sizeBytes,
+            mimeType,
+            isImage,
+            updatedAt: item.updated_at || item.created_at || null,
+            publicUrl: pubData?.publicUrl || getSupabaseStoragePublicUrl(BUCKET, storagePath),
+          });
+        }
+
+        if (data.length < pageSize) break;
+        offset += pageSize;
+        if (offset >= maxPerFolder) truncated = true;
+      }
+    }
+
+    let configuredQuotaBytes: number | null = null;
+    let quotaSource: 'env' | 'settings' | 'none' = 'none';
+    const envQuotaRaw = Number(process.env.SUPABASE_STORAGE_QUOTA_BYTES);
+    if (Number.isFinite(envQuotaRaw) && envQuotaRaw > 0) {
+      configuredQuotaBytes = envQuotaRaw;
+      quotaSource = 'env';
+    } else {
+      try {
+        const settingsSnap = await getAdminFirestore().collection('settings').doc('store').get();
+        if (settingsSnap.exists) {
+          const q = Number(settingsSnap.data()?.storageQuotaBytes);
+          if (Number.isFinite(q) && q > 0) {
+            configuredQuotaBytes = q;
+            quotaSource = 'settings';
+          }
+        }
+      } catch {
+        // Non-fatal; quota stays null so we never fabricate a value.
+      }
+    }
+
+    const remainingBytes =
+      configuredQuotaBytes !== null ? Math.max(0, configuredQuotaBytes - usedBytes) : null;
+    const usagePercent =
+      configuredQuotaBytes !== null
+        ? Math.min(999, Number(((usedBytes / configuredQuotaBytes) * 100).toFixed(2)))
+        : null;
+
+    return res.status(200).json({
+      bucket: BUCKET,
+      maxFileSizeBytes: 10 * 1024 * 1024,
+      allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
+      usedBytes,
+      fileCount: objects.length,
+      imageCount,
+      byFolder,
+      configuredQuotaBytes,
+      remainingBytes,
+      usagePercent,
+      quotaSource,
+      providerQuotaAvailable: false,
+      truncated,
+      folderErrors,
+      quotaNote:
+        configuredQuotaBytes !== null
+          ? quotaSource === 'env'
+            ? 'Used storage reflects live objects in "form-fit-media". Total quota is loaded from SUPABASE_STORAGE_QUOTA_BYTES (verify your plan limit in Supabase).'
+            : 'Used storage reflects live objects in "form-fit-media". Total quota is loaded from your Store Settings (verify your plan limit in Supabase).'
+          : 'Used storage reflects live objects in "form-fit-media". Total storage quota is unavailable via the Supabase Storage API — set SUPABASE_STORAGE_QUOTA_BYTES in Vercel or enter your actual limit in Store Settings.',
+      objects,
+    });
+  } catch (err) {
+    if (isConfigError(err)) {
+      return res.status(503).json({ error: err.message });
+    }
+    const msg = err instanceof Error ? err.message : 'Unable to fetch storage usage.';
+    const isEnvError = msg.includes('configuration invalid or missing') || msg.includes('missing');
+    console.error('Storage usage route failed:', msg);
+    return res.status(isEnvError ? 503 : 500).json({
+      error: isEnvError ? msg : 'Unable to fetch live Supabase storage usage.',
+    });
+  }
+}

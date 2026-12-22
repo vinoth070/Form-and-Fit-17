@@ -14,9 +14,12 @@ export type StockStatus = 'in_stock' | 'low_stock' | 'out_of_stock';
 
 export type PaymentMethod = 'whatsapp' | 'upi_qr';
 
+export type StorageFolder = 'products' | 'payment-qr' | 'banners' | 'categories' | 'other';
+
 export type PaymentStatus =
   | 'not_started'
   | 'instructions_shown'
+  | 'pending_review'
   | 'reference_submitted'
   | 'under_review'
   | 'verified'
@@ -33,7 +36,7 @@ export type OrderStatus =
   | 'delivered'
   | 'cancelled';
 
-export type VerificationStatus = 'submitted' | 'under_review' | 'verified' | 'rejected';
+export type VerificationStatus = 'pending_review' | 'submitted' | 'under_review' | 'verified' | 'rejected';
 
 export interface UserProfile {
   uid: string;
@@ -252,6 +255,9 @@ export interface PaymentSubmissionRecord {
   orderId: string;
   publicOrderNumber: string;
   customerId: string;
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
   method: PaymentMethod;
   expectedAmountInr: number;
   submittedAmountInr: number;

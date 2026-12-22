@@ -109,7 +109,7 @@ export function AdminProductEditorPage() {
     try {
       const uploaded = await uploadPublicImage({
         file,
-        folder: 'product-media',
+        folder: 'products',
         ownerId: id || 'new',
         onProgress: setUploadPct,
         quotaBytes: settings.storageQuotaBytes,
@@ -128,12 +128,12 @@ export function AdminProductEditorPage() {
           mimeType: uploaded.mimeType,
         },
       ]);
-      setNotice('Image uploaded and verified in public storage.');
+      setNotice('Image uploaded to Supabase Storage (form-fit-media/products).');
     } catch (err) {
       setError(
         err instanceof Error
-          ? `${err.message} (Tip: if Firebase Storage is not enabled on your plan yet, you can paste a verified public HTTPS image URL below.)`
-          : 'Upload failed.'
+          ? err.message
+          : 'Upload failed. Check your server storage configuration and retry.'
       );
     } finally {
       setUploadPct(null);
@@ -410,7 +410,7 @@ export function AdminProductEditorPage() {
             <label className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em]">
               <Upload size={14} />
               <span>{uploadPct !== null ? `Uploading ${uploadPct}%` : 'Upload Image File'}</span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleFileUpload} className="sr-only" />
+              <input type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleFileUpload} className="sr-only" />
             </label>
             <div className="flex flex-1 min-w-[260px] gap-2">
               <input

@@ -16,9 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   deleteObject,
-  getDownloadURL,
   ref,
-  uploadBytesResumable,
 } from 'firebase/storage';
 import {
   auth,
@@ -41,6 +39,10 @@ import {
   INITIAL_CATEGORY_SEEDS,
   INITIAL_SIZE_GUIDES,
 } from './seedData';
+import {
+  getPublicProductImageUrl,
+  getPublicSupabaseClient,
+} from './supabasePublic';
 import type {
   AdminInvitationRecord,
   AnnouncementRecord,
@@ -63,6 +65,7 @@ import type {
   SizeGuideRecord,
   StaffRoleRecord,
   StaffRoleType,
+  StorageFolder,
   StoreSettings,
   SupportTicketCategory,
   SupportTicketRecord,
@@ -138,7 +141,10 @@ export async function saveStoreSettings(settings: Partial<StoreSettings>): Promi
       instagramUrl: (settings.instagramUrl ?? current.instagramUrl ?? '').slice(0, 400),
       whatsappGroupUrl: (settings.whatsappGroupUrl ?? current.whatsappGroupUrl ?? '').slice(0, 400),
       mapsUrl: (settings.mapsUrl ?? current.mapsUrl ?? '').slice(0, 400),
-      storageQuotaBytes: Math.max(1024 * 1024, Number(settings.storageQuotaBytes ?? current.storageQuotaBytes) || DEFAULT_STORE_SETTINGS.storageQuotaBytes),
+      storageQuotaBytes: (() => {
+        const rawQuota = Number(settings.storageQuotaBytes ?? current.storageQuotaBytes ?? 0);
+        return Number.isFinite(rawQuota) && rawQuota > 0 ? Math.round(rawQuota) : 0;
+      })(),
       updatedBy: (user.email || user.uid).slice(0, 160),
       updatedAt: serverTimestamp(),
     };
@@ -507,74 +513,277 @@ export async function seedInitialDraftCatalog(): Promise<{ categoriesAdded: numb
 // ---------------------------------------------------------------------------
 // Storage Media Upload & Safe Deletion
 // ---------------------------------------------------------------------------
+export const SUPABASE_MEDIA_BUCKET = 'form-fit-media';
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
+const MAX_MEDIA_UPLOAD_BYTES = 10 * 1024 * 1024;
+const SUPABASE_FOLDER_SET = new Set<string>(['products', 'payment-qr', 'banners', 'categories', 'other']);
+
+export interface SupabaseStorageUsageResponse {
+  bucket: string;
+  maxFileSizeBytes: number;
+  allowedMimeTypes: string[];
+  usedBytes: number;
+  fileCount: number;
+  imageCount: number;
+  byFolder: Record<StorageFolder, { count: number; imageCount: number; bytes: number }>;
+  configuredQuotaBytes: number | null;
+  remainingBytes: number | null;
+  usagePercent: number | null;
+  quotaSource: 'env' | 'settings' | 'none';
+  providerQuotaAvailable: boolean;
+  truncated?: boolean;
+  folderErrors?: string[];
+  quotaNote: string;
+  objects: Array<{
+    path: string;
+    folder: StorageFolder;
+    name: string;
+    sizeBytes: number;
+    mimeType: string;
+    isImage: boolean;
+    updatedAt: string | null;
+    publicUrl: string | null;
+  }>;
+}
+
+function resolveCanonicalFolder(folder: StorageFolder): StorageFolder {
+  return SUPABASE_FOLDER_SET.has(folder) ? folder : 'other';
+}
+
+function ownerTypeForFolder(folder: StorageFolder): MediaAssetRecord['ownerType'] {
+  switch (folder) {
+    case 'products':
+      return 'product';
+    case 'payment-qr':
+      return 'qr';
+    case 'banners':
+      return 'banner';
+    case 'categories':
+      return 'category';
+    default:
+      return 'other';
+  }
+}
+
+async function readApiErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json()) as { error?: string };
+      if (json?.error) return json.error;
+    } else {
+      const text = (await res.text()).trim();
+      if (text && !text.startsWith('<')) return text.slice(0, 220);
+    }
+  } catch {
+    // ignore parse failure
+  }
+  return fallback;
+}
+
+async function requestOrphanSupabaseDelete(storagePath: string, idToken: string): Promise<void> {
+  try {
+    await fetch('/api/storage/delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ path: storagePath, orphanCleanup: true }),
+    });
+  } catch {
+    // Best-effort orphan cleanup only; primary error is still raised.
+  }
+}
+
+export async function fetchSupabaseStorageUsage(): Promise<SupabaseStorageUsageResponse> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in as store owner/admin to view live storage usage.');
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/storage/usage', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const msg = await readApiErrorMessage(
+      res,
+      res.status === 404
+        ? 'Storage API route (/api/storage/usage) is not available in this preview host. Deploy to Vercel with server env vars to query live Supabase usage.'
+        : `Unable to fetch live storage usage (HTTP ${res.status}).`
+    );
+    throw new Error(msg);
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Storage API route (/api/storage/usage) returned HTML instead of JSON. Deploy on Vercel with server environment variables configured.'
+    );
+  }
+  return (await res.json()) as SupabaseStorageUsageResponse;
+}
+
 export async function uploadPublicImage(params: {
   file: File;
-  folder: 'product-media' | 'store-public-assets' | 'category-media';
+  folder: StorageFolder;
   ownerId: string;
   onProgress?: (pct: number) => void;
   quotaBytes: number;
   usedBytes: number;
 }): Promise<{ url: string; storagePath: string; sizeBytes: number; mimeType: string; assetId: string }> {
   const user = auth.currentUser;
-  if (!user) throw new Error('Authentication required.');
-  if (params.file.size > 10 * 1024 * 1024) {
-    throw new Error('File exceeds 10 MB maximum upload limit.');
+  if (!user) throw new Error('Please sign in before uploading images.');
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(params.file.type)) {
+    throw new Error('This file type is not supported. Please upload a JPEG, PNG, WEBP, or AVIF image.');
   }
-  if (params.usedBytes >= params.quotaBytes) {
-    throw new Error('Configured storage quota is full (100%). Delete unused assets before uploading.');
+  if (params.file.size > MAX_MEDIA_UPLOAD_BYTES) {
+    throw new Error('This image exceeds the 10 MB maximum upload limit.');
+  }
+  if (params.quotaBytes > 0 && params.usedBytes >= params.quotaBytes) {
+    throw new Error('Configured storage limit is full (100%). Delete unused assets before uploading.');
   }
 
+  const canonicalFolder = resolveCanonicalFolder(params.folder);
   const compressed = await compressImageFile(params.file);
-  if (params.usedBytes + compressed.blob.size > params.quotaBytes) {
-    throw new Error('Upload would exceed configured storage quota. Free space first.');
+  if (compressed.blob.size > MAX_MEDIA_UPLOAD_BYTES) {
+    throw new Error('Processed image exceeds the 10 MB maximum upload limit.');
+  }
+  if (params.quotaBytes > 0 && params.usedBytes + compressed.blob.size > params.quotaBytes) {
+    throw new Error('Upload would exceed configured storage limit. Free space first.');
   }
 
-  const ext = compressed.mimeType === 'image/png' ? 'png' : 'webp';
-  const safeName = slugify(params.file.name.replace(/\.[^/.]+$/, '')) || 'image';
-  const storagePath = `${params.folder}/${params.ownerId}/${Date.now()}-${safeName}.${ext}`;
-  const storageRef = ref(storage, storagePath);
+  params.onProgress?.(10);
+  const idToken = await user.getIdToken();
+  const safeOwnerId = slugify(params.ownerId) || 'general';
+  const safeBaseName = slugify(params.file.name.replace(/\.[^/.]+$/, '')) || 'image';
 
-  await new Promise<void>((resolve, reject) => {
-    const task = uploadBytesResumable(storageRef, compressed.blob, {
+  // Step 1: Request server-verified signed upload URL (verifies Firebase ID token + owner/admin role)
+  const authRes = await fetch('/api/storage/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      folder: canonicalFolder,
       contentType: compressed.mimeType,
-      cacheControl: 'public, max-age=31536000, immutable',
-    });
-    task.on(
-      'state_changed',
-      (snap) => {
-        const pct = snap.totalBytes > 0 ? Math.round((snap.bytesTransferred / snap.totalBytes) * 100) : 0;
-        params.onProgress?.(pct);
-      },
-      (error) => reject(error),
-      () => resolve()
-    );
+      sizeBytes: compressed.blob.size,
+      fileName: safeBaseName,
+    }),
   });
 
-  const url = await getDownloadURL(storageRef);
+  if (!authRes.ok) {
+    const msg = await readApiErrorMessage(
+      authRes,
+      authRes.status === 404
+        ? 'Upload API route (/api/storage/upload) is unavailable on this static preview. Deploy on Vercel with SUPABASE_URL, SUPABASE_SECRET_KEY, and Firebase Admin env vars.'
+        : `Upload authorization failed (HTTP ${authRes.status}).`
+    );
+    throw new Error(msg);
+  }
+
+  const contentType = authRes.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Upload API route (/api/storage/upload) is not running in this environment. Deploy to Vercel with server env vars configured.'
+    );
+  }
+
+  const uploadAuth = (await authRes.json()) as {
+    bucket: string;
+    path: string;
+    fileName?: string;
+    token: string;
+    signedUrl: string;
+    publicUrl?: string | null;
+  };
+
+  if (!uploadAuth?.path || !uploadAuth?.token) {
+    throw new Error('Server returned an incomplete upload authorization.');
+  }
+
+  params.onProgress?.(35);
+
+  // Step 2: Upload bytes directly to Supabase Storage bucket form-fit-media
+  const publicClient = getPublicSupabaseClient();
+  if (publicClient) {
+    const { error: uploadErr } = await publicClient.storage
+      .from(SUPABASE_MEDIA_BUCKET)
+      .uploadToSignedUrl(uploadAuth.path, uploadAuth.token, compressed.blob, {
+        contentType: compressed.mimeType,
+        cacheControl: '31536000',
+        upsert: false,
+      });
+    if (uploadErr) {
+      throw new Error(`Supabase upload failed: ${uploadErr.message}`);
+    }
+  } else if (uploadAuth.signedUrl) {
+    // Public client env missing in browser: still upload strictly using the server-issued single-use signed URL
+    const putRes = await fetch(uploadAuth.signedUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': compressed.mimeType,
+        'x-upsert': 'false',
+      },
+      body: compressed.blob,
+    });
+    if (!putRes.ok) {
+      throw new Error(`Supabase signed upload failed (HTTP ${putRes.status}). Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.`);
+    }
+  } else {
+    throw new Error('Supabase public client is not configured (set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY).');
+  }
+
+  params.onProgress?.(80);
+
+  const url =
+    getPublicProductImageUrl(uploadAuth.path, SUPABASE_MEDIA_BUCKET) ||
+    uploadAuth.publicUrl ||
+    '';
+
+  if (!url) {
+    await requestOrphanSupabaseDelete(uploadAuth.path, idToken);
+    throw new Error(
+      'Image uploaded, but its public URL could not be resolved. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+    );
+  }
+
+  const finalFileName = (uploadAuth.fileName || uploadAuth.path.split('/').pop() || `${safeBaseName}.webp`).slice(0, 200);
   const assetId = generateId('asset');
-  await setDoc(doc(db, 'mediaAssets', assetId), {
-    bucket: FIREBASE_STORAGE_BUCKET || 'default',
-    storagePath,
-    publicUrl: url,
-    ownerType: params.folder === 'store-public-assets' ? 'qr' : params.folder === 'category-media' ? 'category' : 'product',
-    ownerId: params.ownerId.slice(0, 128),
-    fileName: `${safeName}.${ext}`.slice(0, 200),
-    fileSizeBytes: compressed.blob.size,
-    mimeType: compressed.mimeType,
-    uploadedBy: (user.email || user.uid).slice(0, 160),
-    createdAt: serverTimestamp(),
-  });
+
+  // Step 3: Save metadata record in Firestore (clean up orphan in Supabase on failure)
+  try {
+    await setDoc(doc(db, 'mediaAssets', assetId), {
+      bucket: SUPABASE_MEDIA_BUCKET,
+      storagePath: uploadAuth.path,
+      publicUrl: url,
+      ownerType: ownerTypeForFolder(canonicalFolder),
+      ownerId: safeOwnerId.slice(0, 128),
+      fileName: finalFileName,
+      fileSizeBytes: compressed.blob.size,
+      mimeType: compressed.mimeType,
+      uploadedBy: (user.email || user.uid).slice(0, 160),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    await requestOrphanSupabaseDelete(uploadAuth.path, idToken);
+    handleFirestoreError(err, OperationType.CREATE, `mediaAssets/${assetId}`);
+  }
 
   await recordAuditLog({
     action: 'UPLOAD_MEDIA',
     entityType: 'mediaAsset',
     entityId: assetId,
-    summary: `Uploaded ${safeName}.${ext} (${compressed.blob.size} bytes)`,
+    summary: `Uploaded ${finalFileName} to ${SUPABASE_MEDIA_BUCKET}/${canonicalFolder} (${compressed.blob.size} bytes)`,
   });
+
+  params.onProgress?.(100);
 
   return {
     url,
-    storagePath,
+    storagePath: uploadAuth.path,
     sizeBytes: compressed.blob.size,
     mimeType: compressed.mimeType,
     assetId,
@@ -591,9 +800,14 @@ export async function fetchMediaAssetsAdmin(): Promise<MediaAssetRecord[]> {
 }
 
 export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<void> {
-  // Check if any product or store setting currently references this URL/path
-  const [prodSnap, settingsSnap] = await Promise.all([
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required to delete media assets.');
+
+  // Check if any product, category, banner/announcement, or store setting currently references this URL/path
+  const [prodSnap, catSnap, annSnap, settingsSnap] = await Promise.all([
     getDocs(query(collection(db, 'products'), limit(200))),
+    getDocs(query(collection(db, 'categories'), limit(100))),
+    getDocs(query(collection(db, 'announcements'), limit(100))),
     getDoc(doc(db, 'settings', 'store')),
   ]);
 
@@ -603,7 +817,19 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
     const hit =
       p.primaryImageUrl === asset.publicUrl ||
       (p.images || []).some((img) => img.storagePath === asset.storagePath || img.url === asset.publicUrl);
-    if (hit) activeRefs.push(p.name);
+    if (hit) activeRefs.push(`Product: ${p.name}`);
+  }
+  for (const d of catSnap.docs) {
+    const c = d.data() as CategoryRecord;
+    if (c.imageUrl && (c.imageUrl === asset.publicUrl || (asset.storagePath && c.imageUrl.includes(asset.storagePath)))) {
+      activeRefs.push(`Category: ${c.name}`);
+    }
+  }
+  for (const d of annSnap.docs) {
+    const a = d.data() as AnnouncementRecord;
+    if (a.imageUrl && (a.imageUrl === asset.publicUrl || (asset.storagePath && a.imageUrl.includes(asset.storagePath)))) {
+      activeRefs.push(`Banner: ${a.title}`);
+    }
   }
   if (settingsSnap.exists()) {
     const s = settingsSnap.data() as StoreSettings;
@@ -615,10 +841,43 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
     throw new Error(`This image is currently referenced by: ${activeRefs.join(', ')}. Replace or unlink it first.`);
   }
 
-  // Delete from storage first (only if it is a storage object path, not a static public asset)
+  // Delete object from Supabase via authorized server API when it belongs to form-fit-media
+  const isSupabaseObject =
+    asset.bucket === SUPABASE_MEDIA_BUCKET ||
+    SUPABASE_FOLDER_SET.has(asset.storagePath.split('/')[0] || '');
+
   if (!asset.storagePath.startsWith('/')) {
-    await deleteObject(ref(storage, asset.storagePath));
+    if (isSupabaseObject) {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/storage/delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          path: asset.storagePath,
+          publicUrl: asset.publicUrl,
+        }),
+      });
+      if (!res.ok) {
+        const msg = await readApiErrorMessage(
+          res,
+          res.status === 404
+            ? 'Delete API route (/api/storage/delete) is not running in this environment. Deploy on Vercel to delete Supabase objects securely.'
+            : `Unable to delete image from Supabase Storage (HTTP ${res.status}).`
+        );
+        throw new Error(msg);
+      }
+    } else if (FIREBASE_STORAGE_BUCKET && asset.bucket === FIREBASE_STORAGE_BUCKET) {
+      // Preserve legacy Firebase Storage deletion for any pre-migration records
+      if (!storage) {
+        throw new Error('Legacy Firebase Storage is unavailable in this environment.');
+      }
+      await deleteObject(ref(storage, asset.storagePath));
+    }
   }
+
   await deleteDoc(doc(db, 'mediaAssets', asset.id));
   await recordAuditLog({
     action: 'DELETE_MEDIA',
@@ -707,6 +966,7 @@ export async function createOrderTransactional(params: {
   paymentMethod: PaymentMethod;
   customerNote?: string;
   couponCode?: string;
+  preserveCart?: boolean;
 }): Promise<OrderRecord> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to place an order.');
@@ -850,12 +1110,14 @@ export async function createOrderTransactional(params: {
       return { id: orderId, ...orderDoc } as unknown as OrderRecord;
     });
 
-    // Clear signed-in user's cart after confirmed order creation
-    const cartSnap = await getDocs(collection(db, 'users', user.uid, 'cart'));
-    if (!cartSnap.empty) {
-      const b = writeBatch(db);
-      cartSnap.docs.forEach((d) => b.delete(d.ref));
-      await b.commit();
+    // Clear signed-in user's cart after confirmed order creation unless deferred (e.g. WhatsApp action)
+    if (!params.preserveCart) {
+      const cartSnap = await getDocs(collection(db, 'users', user.uid, 'cart'));
+      if (!cartSnap.empty) {
+        const b = writeBatch(db);
+        cartSnap.docs.forEach((d) => b.delete(d.ref));
+        await b.commit();
+      }
     }
 
     return createdOrder;
@@ -920,66 +1182,122 @@ export async function submitPaymentReference(params: {
 }): Promise<PaymentSubmissionRecord> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to submit your payment reference.');
+  if (params.order.customerId !== user.uid) {
+    throw new Error('You can only submit a payment reference for your own order.');
+  }
+  if (!['not_started', 'instructions_shown', 'rejected'].includes(params.order.paymentStatus)) {
+    throw new Error(
+      `Payment reference cannot be submitted while payment status is "${params.order.paymentStatus}".`
+    );
+  }
+
   const utr = params.utrReference.trim().toUpperCase().slice(0, 64);
-  if (utr.length < 6) {
-    throw new Error('Please enter a valid UTR / UPI transaction reference (at least 6 characters).');
+  if (utr.length < 6 || !/^[A-Z0-9._/-]+$/.test(utr)) {
+    throw new Error('Please enter a valid UTR / UPI transaction reference (6+ letters/digits).');
   }
   const amount = Number(params.submittedAmountInr);
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Please enter the exact INR amount you transferred.');
   }
 
+  // Prevent duplicate submission of the exact same UTR on this order while pending/verified
+  const existingSubs = await getDocs(
+    query(
+      collection(db, 'paymentSubmissions'),
+      where('customerId', '==', user.uid),
+      where('orderId', '==', params.order.id),
+      where('utrReference', '==', utr),
+      limit(5)
+    )
+  );
+  const hasActiveDuplicate = existingSubs.docs.some((d) => {
+    const status = (d.data() as PaymentSubmissionRecord).verificationStatus;
+    return (
+      status === 'pending_review' ||
+      status === 'submitted' ||
+      status === 'under_review' ||
+      status === 'verified'
+    );
+  });
+  if (hasActiveDuplicate) {
+    throw new Error(`UTR "${utr}" has already been submitted for this order.`);
+  }
+
   const subId = generateId('pay');
+  const eventId = generateId('ev');
   const amountMismatch = Math.abs(amount - params.order.totalInr) > 0.5;
+  const payerNameClean = (params.payerName || '').trim().slice(0, 120);
+  const customerNameClean = (params.order.customerName || '').trim().slice(0, 120);
+  const customerEmailClean = (params.order.customerEmail || '').trim().slice(0, 160);
+  const customerPhoneClean = (params.order.customerPhone || '').trim().slice(0, 20);
 
   try {
-    await setDoc(doc(db, 'paymentSubmissions', subId), {
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'paymentSubmissions', subId), {
       orderId: params.order.id,
       publicOrderNumber: params.order.publicOrderNumber,
       customerId: user.uid,
+      customerName: customerNameClean,
+      customerEmail: customerEmailClean,
+      customerPhone: customerPhoneClean,
       method: params.order.paymentMethod,
       expectedAmountInr: params.order.totalInr,
       submittedAmountInr: amount,
       utrReference: utr,
-      payerName: (params.payerName || '').trim().slice(0, 120),
+      payerName: payerNameClean,
       isDuplicateUtr: false,
       amountMismatch,
-      verificationStatus: 'submitted',
+      verificationStatus: 'pending_review',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    await updateDoc(doc(db, 'orders', params.order.id), {
-      paymentStatus: 'reference_submitted',
+    batch.update(doc(db, 'orders', params.order.id), {
+      paymentStatus: 'pending_review',
       latestUtr: utr,
       updatedAt: serverTimestamp(),
     });
 
-    await setDoc(doc(db, 'orders', params.order.id, 'timeline', generateId('ev')), {
+    batch.set(doc(db, 'orders', params.order.id, 'timeline', eventId), {
       orderId: params.order.id,
       oldStatus: params.order.paymentStatus,
-      newStatus: 'reference_submitted',
-      message: `Payment reference submitted (${utr}) — awaiting manual verification by the store.`,
+      newStatus: 'pending_review',
+      message: `Payment reference submitted (${utr}) — pending manual review by the store.`,
       visibleToCustomer: true,
       changedBy: user.email || user.uid,
       createdAt: serverTimestamp(),
     });
+
+    await batch.commit();
 
     return {
       id: subId,
       orderId: params.order.id,
       publicOrderNumber: params.order.publicOrderNumber,
       customerId: user.uid,
+      customerName: customerNameClean,
+      customerEmail: customerEmailClean,
+      customerPhone: customerPhoneClean,
       method: params.order.paymentMethod,
       expectedAmountInr: params.order.totalInr,
       submittedAmountInr: amount,
       utrReference: utr,
-      payerName: params.payerName,
+      payerName: payerNameClean,
       amountMismatch,
-      verificationStatus: 'submitted',
+      verificationStatus: 'pending_review',
     };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `paymentSubmissions/${subId}`);
+    handleFirestoreError(err, OperationType.WRITE, `orders/${params.order.id}/paymentSubmissions/${subId}`);
+  }
+}
+
+export async function clearRemoteUserCart(uid: string): Promise<void> {
+  const cartSnap = await getDocs(collection(db, 'users', uid, 'cart'));
+  if (!cartSnap.empty) {
+    const b = writeBatch(db);
+    cartSnap.docs.forEach((d) => b.delete(d.ref));
+    await b.commit();
   }
 }
 
@@ -1023,6 +1341,12 @@ export async function reviewPaymentSubmission(params: {
   if (!user) throw new Error('Authentication required.');
   if (params.decision === 'rejected' && !params.note.trim()) {
     throw new Error('Please enter a reason when rejecting a payment reference.');
+  }
+  if (
+    params.decision === 'verified' &&
+    (params.submission.verificationStatus === 'verified' || params.order.paymentStatus === 'verified')
+  ) {
+    throw new Error('This payment has already been verified.');
   }
 
   const nextPaymentStatus: PaymentStatus =

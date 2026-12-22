@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { WhatsAppGlyph } from '../components/Header';
 import { useStore } from '../context/StoreContext';
-import { fetchOrderByPublicNumber, submitPaymentReference } from '../lib/firestoreService';
+import { clearRemoteUserCart, fetchOrderByPublicNumber, submitPaymentReference } from '../lib/firestoreService';
 import {
   buildOrderWhatsAppMessage,
   buildUpiIntentUri,
@@ -17,7 +17,7 @@ import type { OrderRecord } from '../types/commerce';
 
 export function OrderConfirmationPage() {
   const { publicOrderNumber } = useParams<{ publicOrderNumber: string }>();
-  const { user, settings, isAnyStaff } = useStore();
+  const { user, settings, isAnyStaff, clearLocalCart } = useStore();
 
   const [order, setOrder] = useState<OrderRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -70,6 +70,10 @@ export function OrderConfirmationPage() {
   const handleUtrSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setMessage(null);
+    if (!utr.trim()) {
+      setMessage({ type: 'err', text: 'Please enter your UTR / UPI transaction reference number.' });
+      return;
+    }
     setSubmitting(true);
     try {
       const sub = await submitPaymentReference({
@@ -78,10 +82,10 @@ export function OrderConfirmationPage() {
         submittedAmountInr: Number(paidAmount),
         payerName,
       });
-      setOrder({ ...order, paymentStatus: 'reference_submitted', latestUtr: sub.utrReference });
+      setOrder({ ...order, paymentStatus: 'pending_review', latestUtr: sub.utrReference });
       setMessage({
         type: 'ok',
-        text: 'Reference submitted — awaiting manual verification by our store team. Your order is NOT yet marked paid until confirmed in our merchant bank app.',
+        text: 'Payment reference saved with status "Pending Review". Our store team will manually verify the credit before marking this order as paid.',
       });
       setUtr('');
     } catch (err) {
@@ -142,12 +146,24 @@ export function OrderConfirmationPage() {
                 href={buildWhatsAppLink(settings.whatsappNumber, buildOrderWhatsAppMessage(order))}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => {
+                  if (order.paymentMethod === 'whatsapp' && user) {
+                    clearRemoteUserCart(user.uid)
+                      .then(() => clearLocalCart())
+                      .catch(() => {});
+                  }
+                }}
                 className="btn-whatsapp mt-4 inline-flex h-12 w-full items-center justify-center gap-2 text-[12px] font-semibold uppercase tracking-[0.12em]"
               >
                 <WhatsAppGlyph size={16} />
                 <span>Continue on WhatsApp with Order Summary</span>
                 <ExternalLink size={14} />
               </a>
+              {order.paymentMethod === 'whatsapp' && (
+                <p className="m-0 mt-2 text-[11.5px] text-[#a69e90]">
+                  Your cart stays intact until you tap Continue on WhatsApp above.
+                </p>
+              )}
 
               {/* UPI QR Block */}
               {hasUpiSetup ? (
@@ -213,6 +229,15 @@ export function OrderConfirmationPage() {
                 <p className="mt-1.5 text-[12px] leading-relaxed text-[#a69e90]">
                   Entering a UTR notifies our team to check the credit in our bank app. It does not automatically confirm payment.
                 </p>
+
+                {order.paymentStatus === 'pending_review' && (
+                  <p
+                    role="status"
+                    className="mt-3 border border-amber-400/40 bg-amber-400/10 px-3.5 py-2.5 text-[12.5px] text-amber-200"
+                  >
+                    Reference{order.latestUtr ? ` "${order.latestUtr}"` : ''} is already pending manual review. Only submit again if you need to correct a mistyped UTR.
+                  </p>
+                )}
 
                 <div className="mt-4 space-y-4">
                   <div>
@@ -309,6 +334,12 @@ export function OrderConfirmationPage() {
                 <dt className="text-[#a69e90]">Subtotal</dt>
                 <dd className="m-0 text-[#f3ede2]">{formatInr(order.subtotalInr)}</dd>
               </div>
+              {order.discountInr > 0 && (
+                <div className="flex justify-between">
+                  <dt className="text-[#a69e90]">Discount{order.couponCode ? ` (${order.couponCode})` : ''}</dt>
+                  <dd className="m-0 text-emerald-300">−{formatInr(order.discountInr)}</dd>
+                </div>
+              )}
               <div className="flex justify-between">
                 <dt className="text-[#a69e90]">Shipping</dt>
                 <dd className="m-0 text-[#f3ede2]">{order.shippingFeeInr === 0 ? 'Free' : formatInr(order.shippingFeeInr)}</dd>

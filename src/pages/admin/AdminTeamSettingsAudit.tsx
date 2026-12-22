@@ -151,6 +151,7 @@ export function AdminSettingsPage() {
   const { settings, isAdminOrOwner, refreshSettings } = useStore();
   const [form, setForm] = useState(settings);
   const [saving, setSaving] = useState(false);
+  const [uploadingQr, setUploadingQr] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const envConfig = useMemo(() => getPublicAppConfig(), []);
@@ -167,12 +168,14 @@ export function AdminSettingsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     setErr(null);
+    setMsg(null);
+    setUploadingQr(true);
     try {
       const assets = await fetchMediaAssetsAdmin();
       const usedBytes = assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
       const uploaded = await uploadPublicImage({
         file,
-        folder: 'store-public-assets',
+        folder: 'payment-qr',
         ownerId: 'upi-qr',
         quotaBytes: form.storageQuotaBytes,
         usedBytes,
@@ -182,10 +185,11 @@ export function AdminSettingsPage() {
         qrImageUrl: uploaded.url,
         qrStoragePath: uploaded.storagePath,
       }));
-      setMsg('QR image uploaded. Click Save Settings to publish it.');
+      setMsg('QR image uploaded to form-fit-media/payment-qr. Click Save Settings to publish it.');
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'QR upload failed. You may also paste a public HTTPS image URL.');
     } finally {
+      setUploadingQr(false);
       e.target.value = '';
     }
   };
@@ -230,10 +234,10 @@ export function AdminSettingsPage() {
             <input value={form.payeeName || ''} onChange={(e) => setForm({ ...form, payeeName: e.target.value })} className={inputCls} />
           </div>
           <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
-            <label className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em]">
+            <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingQr ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
               <Upload size={14} />
-              <span>Upload QR Image</span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleQrUpload} className="sr-only" />
+              <span>{uploadingQr ? 'Uploading QR...' : 'Upload QR Image'}</span>
+              <input type="file" disabled={uploadingQr} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleQrUpload} className="sr-only" />
             </label>
             <input
               placeholder="Or paste public https:// QR image URL"
@@ -283,6 +287,23 @@ export function AdminSettingsPage() {
           <div className="sm:col-span-2">
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Return / Exchange Policy</label>
             <textarea rows={2} value={form.returnPolicy || ''} onChange={(e) => setForm({ ...form, returnPolicy: e.target.value })} className="mt-1 w-full border border-[rgba(243,237,226,0.2)] bg-[#141418] p-3 text-[13px] text-[#f3ede2]" />
+          </div>
+          <div>
+            <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">
+              Storage Capacity Limit (MB, 0 = unset)
+            </label>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              placeholder="e.g. 1024 for 1 GB plan"
+              value={form.storageQuotaBytes > 0 ? Math.round(form.storageQuotaBytes / (1024 * 1024)) : 0}
+              onChange={(e) => {
+                const mb = Math.max(0, Number(e.target.value) || 0);
+                setForm({ ...form, storageQuotaBytes: Math.round(mb * 1024 * 1024) });
+              }}
+              className={inputCls}
+            />
           </div>
           <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-[#f3ede2]">
             <input type="checkbox" checked={form.maintenanceMode} onChange={(e) => setForm({ ...form, maintenanceMode: e.target.checked })} className="accent-[#d8c39a]" />

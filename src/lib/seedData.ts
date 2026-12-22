@@ -28,7 +28,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   instagramUrl: BRAND.instagramUrl,
   whatsappGroupUrl: BRAND.whatsappGroupUrl,
   mapsUrl: BRAND.mapsUrl,
-  storageQuotaBytes: 5 * 1024 * 1024 * 1024, // 5 GB default configured display quota
+  storageQuotaBytes: 0, // 0 = not configured (never assume a provider storage quota)
 };
 
 export const INITIAL_CATEGORY_SEEDS: Array<Omit<CategoryRecord, 'createdAt' | 'updatedAt'>> = [

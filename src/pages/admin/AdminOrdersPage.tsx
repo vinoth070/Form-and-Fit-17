@@ -1,8 +1,13 @@
-import { Download, Printer } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Printer, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { WhatsAppGlyph } from '../../components/Header';
 import { useStore } from '../../context/StoreContext';
-import { fetchAllOrdersAdmin, updateOrderAdmin } from '../../lib/firestoreService';
+import {
+  fetchAllOrdersAdmin,
+  fetchAllPaymentSubmissionsAdmin,
+  reviewPaymentSubmission,
+  updateOrderAdmin,
+} from '../../lib/firestoreService';
 import {
   buildOrderWhatsAppMessage,
   buildWhatsAppLink,
@@ -15,16 +20,19 @@ import {
   paymentStatusColor,
   safeTimestampMs,
 } from '../../lib/format';
-import type { OrderRecord, OrderStatus, PaymentStatus } from '../../types/commerce';
+import type { OrderRecord, OrderStatus, PaymentStatus, PaymentSubmissionRecord } from '../../types/commerce';
 
 export function AdminOrdersPage() {
   const { canManageOrders } = useStore();
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [submissions, setSubmissions] = useState<PaymentSubmissionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
   const [selected, setSelected] = useState<OrderRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reviewNote, setReviewNote] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const [editState, setEditState] = useState({
     orderStatus: 'placed' as OrderStatus,
@@ -39,9 +47,16 @@ export function AdminOrdersPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const list = await fetchAllOrdersAdmin();
+      const [list, subs] = await Promise.all([
+        fetchAllOrdersAdmin(),
+        fetchAllPaymentSubmissionsAdmin(),
+      ]);
       list.sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt));
+      subs.sort((a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt));
       setOrders(list);
+      setSubmissions(subs);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load orders.');
     } finally {
       setLoading(false);
     }
@@ -59,9 +74,16 @@ export function AdminOrdersPage() {
     );
   }, [orders, statusFilter]);
 
+  const selectedSubmission = useMemo(() => {
+    if (!selected) return null;
+    return submissions.find((s) => s.orderId === selected.id) || null;
+  }, [selected, submissions]);
+
   const openOrder = (ord: OrderRecord) => {
     setSelected(ord);
     setNotice(null);
+    setError(null);
+    setReviewNote('');
     setEditState({
       orderStatus: ord.orderStatus,
       paymentStatus: ord.paymentStatus,
@@ -77,11 +99,57 @@ export function AdminOrdersPage() {
     if (!selected) return;
     setSaving(true);
     setNotice(null);
+    setError(null);
     try {
       await updateOrderAdmin({ order: selected, ...editState });
       setNotice('Order updated and customer timeline recorded.');
       await load();
       setSelected((prev) => (prev ? { ...prev, ...editState } : null));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update order.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickPaymentReview = async (decision: 'verified' | 'rejected') => {
+    if (!selected) return;
+    if (decision === 'rejected' && !reviewNote.trim()) {
+      setError('Please enter a review reason before rejecting a payment.');
+      return;
+    }
+    setSaving(true);
+    setNotice(null);
+    setError(null);
+    try {
+      if (selectedSubmission) {
+        await reviewPaymentSubmission({
+          submission: selectedSubmission,
+          order: selected,
+          decision,
+          note: reviewNote.trim(),
+        });
+      } else {
+        await updateOrderAdmin({
+          order: selected,
+          paymentStatus: decision,
+          customerMessage:
+            decision === 'verified'
+              ? `Payment verified by store team.${reviewNote.trim() ? ` Note: ${reviewNote.trim()}` : ''}`
+              : `Payment verification rejected. Reason: ${reviewNote.trim()}`,
+        });
+      }
+      setNotice(
+        decision === 'verified'
+          ? `Payment manually verified for ${selected.publicOrderNumber}.`
+          : `Payment rejected for ${selected.publicOrderNumber}.`
+      );
+      setEditState((prev) => ({ ...prev, paymentStatus: decision }));
+      setSelected((prev) => (prev ? { ...prev, paymentStatus: decision } : null));
+      setReviewNote('');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to review payment.');
     } finally {
       setSaving(false);
     }
@@ -126,7 +194,8 @@ export function AdminOrdersPage() {
       <div className="flex flex-wrap gap-2">
         {[
           { k: 'all', label: 'All' },
-          { k: 'reference_submitted', label: 'UTR Submitted' },
+          { k: 'pending_review', label: 'Pending Review' },
+          { k: 'reference_submitted', label: 'Legacy Submitted' },
           { k: 'verified', label: 'Verified Paid' },
           { k: 'rejected', label: 'Rejected' },
           { k: 'preparing', label: 'Preparing' },
@@ -264,9 +333,70 @@ export function AdminOrdersPage() {
                 ))}
               </ul>
               <p className="m-0 text-[15px] font-semibold text-[#f3ede2]">Total: {formatInr(selected.totalInr)}</p>
-              {selected.latestUtr && (
-                <p className="m-0 text-[12.5px] text-amber-200">Latest Submitted UTR: {selected.latestUtr}</p>
-              )}
+              <div className="border border-[rgba(216,195,154,0.22)] bg-[#141418] p-3.5 space-y-2">
+                <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#d8c39a]">
+                  Payment &amp; UTR Details
+                </p>
+                <p className="m-0 text-[12.5px] text-[#c7c0b3]">
+                  Method: <span className="uppercase text-[#f3ede2]">{selected.paymentMethod.replace('_', ' ')}</span> · Status:{' '}
+                  <span className="text-[#f3ede2]">{PAYMENT_STATUS_LABEL[selected.paymentStatus]}</span>
+                </p>
+                {selected.latestUtr || selectedSubmission ? (
+                  <>
+                    <p className="m-0 text-[13px] font-semibold text-amber-200">
+                      UTR: {selectedSubmission?.utrReference || selected.latestUtr}
+                    </p>
+                    {selectedSubmission && (
+                      <p className="m-0 text-[12px] text-[#a69e90] tabular-nums">
+                        Expected: {formatInr(selectedSubmission.expectedAmountInr)} · Submitted: {formatInr(selectedSubmission.submittedAmountInr)}
+                        {selectedSubmission.payerName ? ` · Payer: ${selectedSubmission.payerName}` : ''}
+                      </p>
+                    )}
+                    {(selectedSubmission?.isDuplicateUtr || selectedSubmission?.amountMismatch) && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {selectedSubmission.isDuplicateUtr && (
+                          <span className="inline-flex items-center gap-1 border border-rose-500/50 bg-rose-500/12 px-2 py-0.5 text-[11px] text-rose-200">
+                            <AlertTriangle size={12} /> Duplicate UTR
+                          </span>
+                        )}
+                        {selectedSubmission.amountMismatch && (
+                          <span className="inline-flex items-center gap-1 border border-amber-400/50 bg-amber-400/12 px-2 py-0.5 text-[11px] text-amber-200">
+                            <AlertTriangle size={12} /> Amount Mismatch
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="m-0 text-[12px] text-[#7f786b]">No UTR reference submitted yet.</p>
+                )}
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <input
+                    placeholder="Verification note / rejection reason"
+                    value={reviewNote}
+                    onChange={(e) => setReviewNote(e.target.value)}
+                    className="h-9 min-w-[180px] flex-1 border border-[rgba(243,237,226,0.2)] bg-[#0f0f11] px-2.5 text-[12px] text-[#f3ede2]"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving || selected.paymentStatus === 'verified'}
+                    onClick={() => handleQuickPaymentReview('verified')}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1 border border-emerald-500/50 bg-emerald-500/15 px-3 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-emerald-200 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <CheckCircle2 size={13} />
+                    <span>{selected.paymentStatus === 'verified' ? 'Verified' : 'Verify Paid'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleQuickPaymentReview('rejected')}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1 border border-rose-500/50 bg-rose-500/15 px-3 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-rose-200 disabled:opacity-50"
+                  >
+                    <XCircle size={13} />
+                    <span>Reject</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -328,6 +458,7 @@ export function AdminOrdersPage() {
                   className="mt-1 h-10 w-full border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2]"
                 />
               </div>
+              {error && <p className="m-0 text-[12.5px] text-rose-300 sm:col-span-2">{error}</p>}
               {notice && <p className="m-0 text-[12.5px] text-emerald-300 sm:col-span-2">{notice}</p>}
               <div className="sm:col-span-2">
                 <button

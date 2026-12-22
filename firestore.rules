@@ -87,6 +87,10 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || isNonNegNum(data[key]);
     }
 
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
     // ------------------------------------------------------------------------
     // Entity Validation Blueprints
     // ------------------------------------------------------------------------
@@ -235,12 +239,13 @@ service cloud.firestore {
         isNonNegNum(data.subtotalInr) &&
         isNonNegNum(data.shippingFeeInr) &&
         isNonNegNum(data.discountInr) &&
+        isOptStr(data, 'couponCode', 40) &&
         isNonNegNum(data.totalInr) &&
         data.totalInr >= (data.subtotalInr + data.shippingFeeInr - data.discountInr - 1) &&
         data.totalInr <= (data.subtotalInr + data.shippingFeeInr - data.discountInr + 1) &&
         data.currency == 'INR' &&
         data.paymentMethod in ['whatsapp', 'upi_qr'] &&
-        data.paymentStatus in ['not_started', 'instructions_shown', 'reference_submitted', 'under_review', 'verified', 'rejected', 'refund_pending', 'refunded'] &&
+        data.paymentStatus in ['not_started', 'instructions_shown', 'pending_review', 'reference_submitted', 'under_review', 'verified', 'rejected', 'refund_pending', 'refunded'] &&
         data.orderStatus in ['placed', 'accepted', 'preparing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled'] &&
         isOptStr(data, 'customerNote', 500) &&
         isOptStr(data, 'estimatedDeliveryText', 160) &&
@@ -250,6 +255,8 @@ service cloud.firestore {
         isOptStr(data, 'rejectionReason', 400) &&
         isOptStr(data, 'cancelReason', 400) &&
         isOptStr(data, 'latestUtr', 64) &&
+        isOptBool(data, 'hasDuplicateUtr') &&
+        isOptBool(data, 'hasAmountMismatch') &&
         isOptStr(data, 'verifiedBy', 160);
     }
 
@@ -266,16 +273,21 @@ service cloud.firestore {
 
     function isValidPaymentSubmission(data) {
       return data.keys().hasAll(['orderId', 'publicOrderNumber', 'customerId', 'method', 'expectedAmountInr', 'submittedAmountInr', 'utrReference', 'verificationStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['orderId', 'publicOrderNumber', 'customerId', 'method', 'expectedAmountInr', 'submittedAmountInr', 'utrReference', 'payerName', 'isDuplicateUtr', 'amountMismatch', 'verificationStatus', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['orderId', 'publicOrderNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'method', 'expectedAmountInr', 'submittedAmountInr', 'utrReference', 'payerName', 'isDuplicateUtr', 'amountMismatch', 'verificationStatus', 'reviewedBy', 'reviewedAt', 'reviewNote', 'createdAt', 'updatedAt']) &&
         isStr(data.orderId, 1, 128) &&
         isStr(data.publicOrderNumber, 6, 32) &&
         isStr(data.customerId, 1, 128) &&
+        isOptStr(data, 'customerName', 120) &&
+        isOptStr(data, 'customerEmail', 160) &&
+        isOptStr(data, 'customerPhone', 20) &&
         data.method in ['upi_qr', 'whatsapp'] &&
         isNonNegNum(data.expectedAmountInr) &&
         isNonNegNum(data.submittedAmountInr) &&
         isStr(data.utrReference, 6, 64) &&
         isOptStr(data, 'payerName', 120) &&
-        data.verificationStatus in ['submitted', 'under_review', 'verified', 'rejected'] &&
+        isOptBool(data, 'isDuplicateUtr') &&
+        isOptBool(data, 'amountMismatch') &&
+        data.verificationStatus in ['pending_review', 'submitted', 'under_review', 'verified', 'rejected'] &&
         isOptStr(data, 'reviewedBy', 160) &&
         isOptStr(data, 'reviewNote', 400);
     }
@@ -493,6 +505,13 @@ service cloud.firestore {
         incoming().customerId == request.auth.uid &&
         incoming().orderStatus == 'placed' &&
         incoming().paymentStatus in ['not_started', 'instructions_shown'] &&
+        !('verifiedBy' in incoming()) &&
+        !('verifiedAt' in incoming()) &&
+        !('hasDuplicateUtr' in incoming()) &&
+        !('hasAmountMismatch' in incoming()) &&
+        !('adminNote' in incoming()) &&
+        !('trackingCarrier' in incoming()) &&
+        !('trackingNumber' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming()) &&
@@ -513,7 +532,7 @@ service cloud.firestore {
           // Customer can ONLY submit a UPI UTR reference (never verify) or update customerNote
           (existing().customerId == request.auth.uid &&
             existing().paymentStatus in ['not_started', 'instructions_shown', 'rejected'] &&
-            incoming().paymentStatus == 'reference_submitted' &&
+            incoming().paymentStatus in ['pending_review', 'reference_submitted'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'latestUtr', 'customerNote', 'updatedAt'])) ||
           (existing().customerId == request.auth.uid &&
             incoming().paymentStatus == existing().paymentStatus &&
@@ -535,8 +554,8 @@ service cloud.firestore {
           incoming().orderId == orderId &&
           incoming().createdAt == request.time && (
             canManageOrders() ||
-            (get(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid &&
-              incoming().newStatus in ['placed', 'reference_submitted'])
+            (getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerId == request.auth.uid &&
+              incoming().newStatus in ['placed', 'pending_review', 'reference_submitted'])
           );
         allow update, delete: if false;
       }
@@ -547,8 +566,17 @@ service cloud.firestore {
       allow get: if isValidId(submissionId) && isSignedIn() && (existing().customerId == request.auth.uid || canManageOrders());
       allow list: if isSignedIn() && (existing().customerId == request.auth.uid || canManageOrders());
       allow create: if isValidId(submissionId) && isSignedIn() && isValidPaymentSubmission(incoming()) &&
+        isValidId(incoming().orderId) &&
         incoming().customerId == request.auth.uid &&
-        incoming().verificationStatus == 'submitted' &&
+        incoming().verificationStatus in ['pending_review', 'submitted'] &&
+        !('reviewedBy' in incoming()) &&
+        !('reviewedAt' in incoming()) &&
+        !('reviewNote' in incoming()) &&
+        exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.publicOrderNumber == incoming().publicOrderNumber &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentStatus in ['not_started', 'instructions_shown', 'rejected'] &&
+        incoming().expectedAmountInr == get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.totalInr &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(submissionId) && canManageOrders() && isValidPaymentSubmission(incoming()) &&

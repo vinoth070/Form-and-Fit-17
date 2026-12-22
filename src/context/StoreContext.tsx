@@ -85,6 +85,22 @@ function readGuestJson<T>(key: string): T[] {
   }
 }
 
+function safeSessionSet(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // Ignore storage access/quota errors in restricted iframe contexts
+  }
+}
+
+function safeSessionRemove(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage access errors in restricted iframe contexts
+  }
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -227,7 +243,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               { merge: true }
             );
           }
-          sessionStorage.removeItem(GUEST_CART_KEY);
+          safeSessionRemove(GUEST_CART_KEY);
         }
 
         const guestWish = readGuestJson<WishlistItemRecord>(GUEST_WISH_KEY);
@@ -239,7 +255,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               createdAt: serverTimestamp(),
             });
           }
-          sessionStorage.removeItem(GUEST_WISH_KEY);
+          safeSessionRemove(GUEST_WISH_KEY);
         }
 
         const [cartSnap, wishSnap] = await Promise.all([
@@ -279,7 +295,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const next = prev.some((i) => i.id === itemId)
           ? prev.map((i) => (i.id === itemId ? { ...i, quantity: nextQty } : i))
           : [...prev, { id: itemId, productId: product.id, slug: product.slug, size: safeSize, color: color || product.color || '', quantity: nextQty }];
-        if (!user) sessionStorage.setItem(GUEST_CART_KEY, JSON.stringify(next));
+        if (!user) safeSessionSet(GUEST_CART_KEY, JSON.stringify(next));
         return next;
       });
     },
@@ -297,7 +313,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       setCart((prev) => {
         const next = prev.map((i) => (i.id === itemId ? { ...i, quantity: nextQty } : i));
-        if (!user) sessionStorage.setItem(GUEST_CART_KEY, JSON.stringify(next));
+        if (!user) safeSessionSet(GUEST_CART_KEY, JSON.stringify(next));
         return next;
       });
     },
@@ -311,7 +327,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       setCart((prev) => {
         const next = prev.filter((i) => i.id !== itemId);
-        if (!user) sessionStorage.setItem(GUEST_CART_KEY, JSON.stringify(next));
+        if (!user) safeSessionSet(GUEST_CART_KEY, JSON.stringify(next));
         return next;
       });
     },
@@ -320,7 +336,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const clearLocalCart = useCallback(() => {
     setCart([]);
-    sessionStorage.removeItem(GUEST_CART_KEY);
+    safeSessionRemove(GUEST_CART_KEY);
   }, []);
 
   const toggleWishlist = useCallback(
@@ -335,7 +351,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const next = exists
           ? prev.filter((w) => w.productId !== product.id)
           : [...prev, { productId: product.id, slug: product.slug }];
-        if (!user) sessionStorage.setItem(GUEST_WISH_KEY, JSON.stringify(next));
+        if (!user) safeSessionSet(GUEST_WISH_KEY, JSON.stringify(next));
         return next;
       });
     },

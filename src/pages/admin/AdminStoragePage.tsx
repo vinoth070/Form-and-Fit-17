@@ -1,105 +1,408 @@
-import { Download, HardDrive, Search, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Download, FolderOpen, HardDrive, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
-import { FIREBASE_STORAGE_BUCKET } from '../../lib/firebase';
+import { auth } from '../../lib/firebase';
 import {
   deleteMediaAssetSafely,
+  fetchAllAnnouncementsAdmin,
+  fetchAllCategoriesAdmin,
   fetchAllProductsAdmin,
   fetchMediaAssetsAdmin,
+  fetchSupabaseStorageUsage,
+  SUPABASE_MEDIA_BUCKET,
+  uploadPublicImage,
+  type SupabaseStorageUsageResponse,
 } from '../../lib/firestoreService';
 import { downloadCsv, formatBytes, formatDateTime, safeTimestampMs } from '../../lib/format';
-import type { MediaAssetRecord, ProductRecord } from '../../types/commerce';
+import type {
+  AnnouncementRecord,
+  CategoryRecord,
+  MediaAssetRecord,
+  ProductRecord,
+  StorageFolder,
+} from '../../types/commerce';
+
+const STORAGE_FOLDERS: Array<{ key: StorageFolder; label: string; ownerType: MediaAssetRecord['ownerType'] }> = [
+  { key: 'products', label: 'Products', ownerType: 'product' },
+  { key: 'payment-qr', label: 'Payment QR', ownerType: 'qr' },
+  { key: 'banners', label: 'Banners', ownerType: 'banner' },
+  { key: 'categories', label: 'Categories', ownerType: 'category' },
+  { key: 'other', label: 'Other', ownerType: 'other' },
+];
+
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+interface DisplayMediaRow {
+  key: string;
+  assetId: string | null;
+  bucket: string;
+  storagePath: string;
+  publicUrl: string;
+  folder: StorageFolder;
+  ownerType: MediaAssetRecord['ownerType'];
+  fileName: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  isImage: boolean;
+  uploadedBy: string;
+  timestamp: unknown;
+  source: 'supabase_live' | 'registry';
+}
+
+function ownerTypeToFolder(ownerType: MediaAssetRecord['ownerType'], storagePath: string): StorageFolder {
+  const first = storagePath.split('/')[0];
+  if (first === 'products' || first === 'payment-qr' || first === 'banners' || first === 'categories' || first === 'other') {
+    return first;
+  }
+  switch (ownerType) {
+    case 'product':
+      return 'products';
+    case 'qr':
+      return 'payment-qr';
+    case 'banner':
+      return 'banners';
+    case 'category':
+      return 'categories';
+    default:
+      return 'other';
+  }
+}
+
+function folderToOwnerType(folder: StorageFolder): MediaAssetRecord['ownerType'] {
+  const found = STORAGE_FOLDERS.find((f) => f.key === folder);
+  return found ? found.ownerType : 'other';
+}
 
 export function AdminStoragePage() {
   const { settings } = useStore();
   const [assets, setAssets] = useState<MediaAssetRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [liveUsage, setLiveUsage] = useState<SupabaseStorageUsageResponse | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [q, setQ] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'product' | 'qr' | 'category' | 'banner' | 'unused'>('all');
+  const [folderFilter, setFolderFilter] = useState<'all' | StorageFolder | 'unused'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'largest'>('newest');
+  const [uploadFolder, setUploadFolder] = useState<StorageFolder>('products');
+  const [uploadingPct, setUploadingPct] = useState<number | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
 
-  const load = async () => {
-    setLoading(true);
+  const load = useCallback(async (isManualRefresh = false) => {
+    if (isManualRefresh) setRefreshing(true);
+    else setLoading(true);
+    setUsageError(null);
     try {
-      const [a, p] = await Promise.all([fetchMediaAssetsAdmin(), fetchAllProductsAdmin()]);
+      const [a, p, c, anns, usageRes] = await Promise.all([
+        fetchMediaAssetsAdmin(),
+        fetchAllProductsAdmin(),
+        fetchAllCategoriesAdmin(),
+        fetchAllAnnouncementsAdmin(),
+        fetchSupabaseStorageUsage().catch((err: unknown) => {
+          setUsageError(err instanceof Error ? err.message : 'Live Supabase usage unavailable.');
+          return null;
+        }),
+      ]);
       setAssets(a);
       setProducts(p);
+      setCategories(c);
+      setAnnouncements(anns);
+      setLiveUsage(usageRes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load media library.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    load();
-  }, []);
+    load(false);
+  }, [load]);
 
   const linkedUrls = useMemo(() => {
     const map = new Map<string, string[]>();
+    const addRef = (key: string, label: string) => {
+      if (!key) return;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(label);
+    };
+
     for (const p of products) {
-      const urls = new Set<string>();
-      if (p.primaryImageUrl) urls.add(p.primaryImageUrl);
+      const seen = new Set<string>();
+      if (p.primaryImageUrl) seen.add(p.primaryImageUrl);
       for (const img of p.images || []) {
-        if (img.url) urls.add(img.url);
+        if (img.url) seen.add(img.url);
+        if (img.storagePath) seen.add(img.storagePath);
       }
-      urls.forEach((u) => {
-        if (!map.has(u)) map.set(u, []);
-        map.get(u)!.push(p.name);
-      });
+      seen.forEach((u) => addRef(u, `Product: ${p.name}`));
     }
-    if (settings.qrImageUrl) {
-      if (!map.has(settings.qrImageUrl)) map.set(settings.qrImageUrl, []);
-      map.get(settings.qrImageUrl)!.push('Store Payment QR');
+    for (const c of categories) {
+      if (c.imageUrl) addRef(c.imageUrl, `Category: ${c.name}`);
     }
+    for (const ann of announcements) {
+      if (ann.imageUrl) addRef(ann.imageUrl, `Banner: ${ann.title}`);
+    }
+    if (settings.qrImageUrl) addRef(settings.qrImageUrl, 'Store Payment QR');
+    if (settings.qrStoragePath) addRef(settings.qrStoragePath, 'Store Payment QR');
     return map;
-  }, [products, settings.qrImageUrl]);
+  }, [products, categories, announcements, settings.qrImageUrl, settings.qrStoragePath]);
+
+  const getRowRefs = useCallback(
+    (row: Pick<DisplayMediaRow, 'publicUrl' | 'storagePath'>): string[] => {
+      const byUrl = linkedUrls.get(row.publicUrl) || [];
+      const byPath = linkedUrls.get(row.storagePath) || [];
+      return Array.from(new Set([...byUrl, ...byPath]));
+    },
+    [linkedUrls]
+  );
+
+  // Merge live Supabase objects (source of truth) with Firestore mediaAssets metadata.
+  const rows = useMemo<DisplayMediaRow[]>(() => {
+    const registryByPath = new Map<string, MediaAssetRecord>();
+    for (const a of assets) {
+      registryByPath.set(a.storagePath, a);
+    }
+
+    if (liveUsage) {
+      const merged: DisplayMediaRow[] = liveUsage.objects.map((obj) => {
+        const reg = registryByPath.get(obj.path);
+        return {
+          key: obj.path,
+          assetId: reg?.id || null,
+          bucket: liveUsage.bucket,
+          storagePath: obj.path,
+          publicUrl: obj.publicUrl || reg?.publicUrl || '',
+          folder: obj.folder,
+          ownerType: reg?.ownerType || folderToOwnerType(obj.folder),
+          fileName: obj.name,
+          fileSizeBytes: obj.sizeBytes,
+          mimeType: obj.mimeType,
+          isImage: obj.isImage,
+          uploadedBy: reg?.uploadedBy || 'Supabase Storage',
+          timestamp: reg?.createdAt || obj.updatedAt,
+          source: 'supabase_live',
+        };
+      });
+      return merged;
+    }
+
+    return assets.map((a) => {
+      const folder = ownerTypeToFolder(a.ownerType, a.storagePath);
+      const isImage =
+        (a.mimeType || '').toLowerCase().startsWith('image/') ||
+        /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(a.fileName || '');
+      return {
+        key: a.id,
+        assetId: a.id,
+        bucket: a.bucket,
+        storagePath: a.storagePath,
+        publicUrl: a.publicUrl,
+        folder,
+        ownerType: a.ownerType,
+        fileName: a.fileName,
+        fileSizeBytes: a.fileSizeBytes || 0,
+        mimeType: a.mimeType || 'application/octet-stream',
+        isImage,
+        uploadedBy: a.uploadedBy || 'Admin',
+        timestamp: a.createdAt,
+        source: 'registry',
+      };
+    });
+  }, [assets, liveUsage]);
 
   const stats = useMemo(() => {
-    const usedBytes = assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
-    const productBytes = assets.filter((a) => a.ownerType === 'product').reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
-    const bannerQrBytes = assets.filter((a) => a.ownerType === 'qr' || a.ownerType === 'banner').reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
-    const otherBytes = Math.max(0, usedBytes - productBytes - bannerQrBytes);
-    const unusedCount = assets.filter((a) => !linkedUrls.has(a.publicUrl)).length;
-    const latestMs = assets.reduce((m, a) => Math.max(m, safeTimestampMs(a.createdAt)), 0);
-    const largest = [...assets].sort((a, b) => (b.fileSizeBytes || 0) - (a.fileSizeBytes || 0))[0];
-    return { usedBytes, productBytes, bannerQrBytes, otherBytes, unusedCount, latestMs, largest };
-  }, [assets, linkedUrls]);
+    const usedBytes = liveUsage
+      ? liveUsage.usedBytes
+      : rows.reduce((s, r) => s + (r.fileSizeBytes || 0), 0);
+    const fileCount = liveUsage ? liveUsage.fileCount : rows.length;
+    const imageCount = liveUsage
+      ? liveUsage.imageCount
+      : rows.filter((r) => r.isImage).length;
+
+    const folderBreakdown: Record<StorageFolder, { count: number; imageCount: number; bytes: number }> = {
+      products: { count: 0, imageCount: 0, bytes: 0 },
+      'payment-qr': { count: 0, imageCount: 0, bytes: 0 },
+      banners: { count: 0, imageCount: 0, bytes: 0 },
+      categories: { count: 0, imageCount: 0, bytes: 0 },
+      other: { count: 0, imageCount: 0, bytes: 0 },
+    };
+
+    if (liveUsage) {
+      for (const f of STORAGE_FOLDERS) {
+        const src = liveUsage.byFolder[f.key];
+        folderBreakdown[f.key] = {
+          count: src?.count || 0,
+          imageCount: src?.imageCount || 0,
+          bytes: src?.bytes || 0,
+        };
+      }
+    } else {
+      for (const r of rows) {
+        folderBreakdown[r.folder].count += 1;
+        if (r.isImage) folderBreakdown[r.folder].imageCount += 1;
+        folderBreakdown[r.folder].bytes += r.fileSizeBytes || 0;
+      }
+    }
+
+    const totalCapacityBytes =
+      liveUsage?.configuredQuotaBytes ??
+      (settings.storageQuotaBytes > 0 ? settings.storageQuotaBytes : null);
+    const remainingBytes =
+      totalCapacityBytes !== null ? Math.max(0, totalCapacityBytes - usedBytes) : null;
+    const usagePercent =
+      totalCapacityBytes !== null && totalCapacityBytes > 0
+        ? Number(((usedBytes / totalCapacityBytes) * 100).toFixed(2))
+        : null;
+    const unusedCount = rows.filter((r) => getRowRefs(r).length === 0).length;
+    const isFull = totalCapacityBytes !== null && usedBytes >= totalCapacityBytes;
+
+    return {
+      usedBytes,
+      fileCount,
+      imageCount,
+      folderBreakdown,
+      totalCapacityBytes,
+      remainingBytes,
+      usagePercent,
+      unusedCount,
+      isFull,
+    };
+  }, [liveUsage, rows, settings.storageQuotaBytes, getRowRefs]);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
-    return assets
-      .filter((a) => {
-        if (typeFilter === 'unused') {
-          if (linkedUrls.has(a.publicUrl)) return false;
-        } else if (typeFilter !== 'all' && a.ownerType !== typeFilter) {
+    return rows
+      .filter((r) => {
+        if (folderFilter === 'unused') {
+          if (getRowRefs(r).length > 0) return false;
+        } else if (folderFilter !== 'all' && r.folder !== folderFilter) {
           return false;
         }
         if (!term) return true;
-        return `${a.fileName} ${a.ownerType} ${a.uploadedBy}`.toLowerCase().includes(term);
+        return `${r.fileName} ${r.folder} ${r.mimeType} ${r.storagePath} ${r.uploadedBy}`
+          .toLowerCase()
+          .includes(term);
       })
       .sort((a, b) =>
         sortBy === 'largest'
           ? (b.fileSizeBytes || 0) - (a.fileSizeBytes || 0)
-          : safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt)
+          : safeTimestampMs(b.timestamp) - safeTimestampMs(a.timestamp)
       );
-  }, [assets, q, typeFilter, sortBy, linkedUrls]);
+  }, [rows, q, folderFilter, sortBy, getRowRefs]);
 
-  const handleDelete = async (asset: MediaAssetRecord) => {
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
     setError(null);
     setNotice(null);
+
+    if (!ALLOWED_MIME_TYPES.has(file.type)) {
+      setError('Unsupported file type. Only JPEG, PNG, WEBP, and AVIF images are allowed.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      setError(`File "${file.name}" is ${formatBytes(file.size)}, which exceeds the 10 MB individual file limit.`);
+      e.target.value = '';
+      return;
+    }
+    if (stats.totalCapacityBytes !== null && stats.usedBytes + file.size > stats.totalCapacityBytes) {
+      setError(
+        `Upload blocked: "${file.name}" would exceed your configured storage capacity (${formatBytes(stats.totalCapacityBytes)}). Delete unused files or increase your capacity limit.`
+      );
+      e.target.value = '';
+      return;
+    }
+
+    setUploadingPct(0);
     try {
-      await deleteMediaAssetSafely(asset);
-      setPendingDeleteId(null);
-      setNotice(`Deleted "${asset.fileName}" from storage and updated usage stats.`);
-      await load();
+      const uploaded = await uploadPublicImage({
+        file,
+        folder: uploadFolder,
+        ownerId: uploadFolder,
+        onProgress: setUploadingPct,
+        quotaBytes: stats.totalCapacityBytes || 0,
+        usedBytes: stats.usedBytes,
+      });
+      setNotice(`Uploaded "${file.name}" to ${SUPABASE_MEDIA_BUCKET}/${uploaded.storagePath}. Refreshing live storage stats...`);
+      // Refresh strictly from real storage data (never fake local math).
+      await load(true);
+      setNotice(`Uploaded "${file.name}" to ${SUPABASE_MEDIA_BUCKET}/${uploaded.storagePath}. Storage usage refreshed.`);
     } catch (err) {
-      setPendingDeleteId(null);
-      setError(err instanceof Error ? err.message : 'Storage deletion failed. Please retry.');
+      setError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploadingPct(null);
+      e.target.value = '';
     }
   };
+
+  const handleDelete = async (row: DisplayMediaRow) => {
+    setError(null);
+    setNotice(null);
+    setDeletingKey(row.key);
+    try {
+      const assetPayload: MediaAssetRecord = {
+        id: row.assetId || '',
+        bucket: row.bucket,
+        storagePath: row.storagePath,
+        publicUrl: row.publicUrl,
+        ownerType: row.ownerType,
+        fileName: row.fileName,
+        fileSizeBytes: row.fileSizeBytes,
+        mimeType: row.mimeType,
+        uploadedBy: row.uploadedBy,
+      };
+      if (row.assetId) {
+        await deleteMediaAssetSafely(assetPayload);
+      } else {
+        // Object exists in live Supabase bucket without a Firestore registry entry:
+        // delete securely via the server-verified /api/storage/delete route.
+        const user = auth.currentUser;
+        if (!user) throw new Error('Authentication required to delete media files.');
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/storage/delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ path: row.storagePath, publicUrl: row.publicUrl }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || `Unable to delete file (HTTP ${res.status}).`);
+        }
+      }
+      setPendingDeleteKey(null);
+      setNotice(`Deleted "${row.fileName}" from ${SUPABASE_MEDIA_BUCKET}. Refreshing live storage stats...`);
+      // Refresh strictly from real storage data (never fake local math).
+      await load(true);
+      setNotice(`Deleted "${row.fileName}" from ${SUPABASE_MEDIA_BUCKET}. Storage usage refreshed.`);
+    } catch (err) {
+      setPendingDeleteKey(null);
+      setError(err instanceof Error ? err.message : 'Storage deletion failed. Please retry.');
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const progressBarColor =
+    stats.usagePercent === null
+      ? 'bg-[#d8c39a]'
+      : stats.usagePercent >= 100
+      ? 'bg-rose-500'
+      : stats.usagePercent >= 90
+      ? 'bg-rose-400'
+      : stats.usagePercent >= 80
+      ? 'bg-amber-400'
+      : 'bg-[#d8c39a]';
 
   return (
     <div className="space-y-6">
@@ -107,69 +410,223 @@ export function AdminStoragePage() {
         <div>
           <p className="m-0 inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[#d8c39a]">
             <HardDrive size={14} />
-            <span>Real Media Usage</span>
+            <span>Supabase Bucket · {SUPABASE_MEDIA_BUCKET}</span>
           </p>
           <h1 className="mt-1 font-display text-[34px] font-normal text-[#f3ede2]">
             Media Library &amp; Storage
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() =>
-            downloadCsv(
-              'storage-inventory.csv',
-              ['FileName', 'Type', 'OwnerType', 'SizeBytes', 'PublicURL', 'UploadedBy', 'LinkedTo'],
-              assets.map((a) => [
-                a.fileName,
-                a.mimeType,
-                a.ownerType,
-                a.fileSizeBytes,
-                a.publicUrl,
-                a.uploadedBy,
-                (linkedUrls.get(a.publicUrl) || []).join('; '),
-              ])
-            )
-          }
-          className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em]"
-        >
-          <Download size={13} />
-          <span>Export Inventory CSV</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || refreshing}
+            onClick={() => load(true)}
+            className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-1.5 px-3 text-[11px] uppercase tracking-[0.12em] disabled:opacity-50"
+            aria-label="Refresh storage usage"
+          >
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh Storage'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadCsv(
+                'storage-inventory.csv',
+                ['FileName', 'Bucket', 'Folder', 'Path', 'MimeType', 'SizeBytes', 'PublicURL', 'UploadedBy', 'LinkedTo'],
+                rows.map((r) => [
+                  r.fileName,
+                  r.bucket,
+                  r.folder,
+                  r.storagePath,
+                  r.mimeType,
+                  r.fileSizeBytes,
+                  r.publicUrl,
+                  r.uploadedBy,
+                  getRowRefs(r).join('; '),
+                ])
+              )
+            }
+            className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em]"
+          >
+            <Download size={13} />
+            <span>Export Inventory CSV</span>
+          </button>
+        </div>
       </div>
 
-      {/* Honest Provider-Accurate Storage Summary (NO fabricated 5 GB display) */}
+      {/* Capacity Threshold Warnings */}
+      {stats.usagePercent !== null && stats.usagePercent >= 100 && (
+        <div role="alert" className="flex items-start gap-2.5 border border-rose-500/50 bg-rose-500/12 px-4 py-3 text-[13px] text-rose-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span><strong>Storage capacity is full (100%).</strong> New uploads are blocked until unused files are deleted or your configured capacity is increased.</span>
+        </div>
+      )}
+      {stats.usagePercent !== null && stats.usagePercent >= 90 && stats.usagePercent < 100 && (
+        <div role="alert" className="flex items-start gap-2.5 border border-rose-400/45 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span><strong>Critical storage warning ({stats.usagePercent.toFixed(1)}% used).</strong> Only {formatBytes(stats.remainingBytes || 0)} remaining.</span>
+        </div>
+      )}
+      {stats.usagePercent !== null && stats.usagePercent >= 80 && stats.usagePercent < 90 && (
+        <div role="alert" className="flex items-start gap-2.5 border border-amber-400/45 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-200">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span><strong>Storage warning ({stats.usagePercent.toFixed(1)}% used).</strong> Consider deleting unused files to free capacity.</span>
+        </div>
+      )}
+
+      {/* Primary Storage Box Summary */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-5 sm:col-span-2">
-          <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#d8c39a]">
-            Actual Uploaded Media · {FIREBASE_STORAGE_BUCKET || 'Firebase Storage'}
-          </p>
-          <p className="m-0 mt-2 font-display text-[34px] text-[#f3ede2] tabular-nums">
-            {formatBytes(stats.usedBytes)}
-          </p>
-          <p className="m-0 mt-1 text-[12px] text-[#a69e90]">
-            {assets.length} registered uploaded file(s) · Unused: {stats.unusedCount}
-          </p>
-          <p className="m-0 mt-2 text-[11.5px] text-[#7f786b]">
-            Provider total quota: unavailable via client SDK (check your Firebase/Supabase billing console for plan limits). No fabricated quota is displayed.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#d8c39a]">
+              {liveUsage ? 'Live Supabase Storage Box' : 'Tracked Media Registry'} · {SUPABASE_MEDIA_BUCKET}
+            </p>
+            <span className="border border-[rgba(243,237,226,0.16)] px-2 py-0.5 text-[10px] uppercase tracking-[0.1em] text-[#c7c0b3]">
+              Max file: 10 MB
+            </span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div>
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Total Capacity</p>
+              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
+                {stats.totalCapacityBytes !== null ? formatBytes(stats.totalCapacityBytes) : 'Unavailable'}
+              </p>
+            </div>
+            <div>
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Used Storage</p>
+              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
+                {formatBytes(stats.usedBytes)}
+              </p>
+            </div>
+            <div>
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Remaining</p>
+              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
+                {stats.remainingBytes !== null ? formatBytes(stats.remainingBytes) : 'Unavailable'}
+              </p>
+            </div>
+            <div>
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Usage %</p>
+              <p className="m-0 mt-1 text-[17px] font-semibold text-[#d8c39a] tabular-nums">
+                {stats.usagePercent !== null ? `${stats.usagePercent.toFixed(1)}%` : '—'}
+              </p>
+            </div>
+          </div>
+
+          {/* Visual Storage Progress Bar */}
+          <div className="mt-4">
+            <div className="h-2 w-full overflow-hidden bg-[#1a1a1f]" role="progressbar" aria-valuenow={stats.usagePercent ?? 0} aria-valuemin={0} aria-valuemax={100}>
+              <div
+                className={`h-full transition-all duration-300 ${progressBarColor}`}
+                style={{
+                  width: stats.usagePercent !== null ? `${Math.min(100, Math.max(0, stats.usagePercent))}%` : '0%',
+                }}
+              />
+            </div>
+            <p className="m-0 mt-2 text-[11.5px] text-[#7f786b]">
+              {liveUsage
+                ? liveUsage.quotaNote
+                : usageError || 'Live Supabase usage requires Vercel /api/storage/usage route and server env vars. No quota is assumed.'}
+            </p>
+          </div>
         </div>
+
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">
-          <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">Breakdown</p>
-          <dl className="m-0 mt-3 space-y-1.5 text-[12.5px] tabular-nums">
-            <div className="flex justify-between"><dt className="text-[#a69e90]">Product Images</dt><dd className="m-0 text-[#f3ede2]">{formatBytes(stats.productBytes)}</dd></div>
-            <div className="flex justify-between"><dt className="text-[#a69e90]">Banners / QR</dt><dd className="m-0 text-[#f3ede2]">{formatBytes(stats.bannerQrBytes)}</dd></div>
-            <div className="flex justify-between"><dt className="text-[#a69e90]">Other</dt><dd className="m-0 text-[#f3ede2]">{formatBytes(stats.otherBytes)}</dd></div>
+          <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">File &amp; Image Counts</p>
+          <p className="m-0 mt-2 font-display text-[32px] leading-none text-[#f3ede2] tabular-nums">
+            {stats.fileCount}
+          </p>
+          <p className="m-0 mt-1 text-[12px] text-[#a69e90]">Total uploaded files</p>
+          <dl className="m-0 mt-3 space-y-1 border-t border-[rgba(243,237,226,0.08)] pt-2.5 text-[12px] tabular-nums">
+            <div className="flex justify-between">
+              <dt className="text-[#a69e90]">Total Images</dt>
+              <dd className="m-0 text-[#f3ede2]">{stats.imageCount}</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-[#a69e90]">Unused Files</dt>
+              <dd className="m-0 text-amber-200">{stats.unusedCount}</dd>
+            </div>
           </dl>
         </div>
+
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">
-          <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">Upload Insights</p>
-          <p className="m-0 mt-3 text-[12px] text-[#c7c0b3]">
-            Largest file: {stats.largest ? `${formatBytes(stats.largest.fileSizeBytes)}` : '—'}
+          <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">Upload Image</p>
+          <p className="m-0 mt-1.5 text-[11.5px] text-[#7f786b]">
+            JPEG, PNG, WEBP, AVIF · Max 10 MB/file.
           </p>
-          <p className="m-0 mt-1 text-[12px] text-[#a69e90]">
-            Last upload: {stats.latestMs ? formatDateTime(new Date(stats.latestMs)) : 'No uploads yet'}
-          </p>
+          <div className="mt-3 flex flex-col gap-2">
+            <select
+              value={uploadFolder}
+              onChange={(e) => setUploadFolder(e.target.value as StorageFolder)}
+              className="h-9 border border-[rgba(243,237,226,0.18)] bg-[#141418] px-2.5 text-[12px] text-[#f3ede2]"
+              aria-label="Target storage folder"
+            >
+              {STORAGE_FOLDERS.map((folder) => (
+                <option key={folder.key} value={folder.key}>
+                  {folder.label} ({folder.key}/)
+                </option>
+              ))}
+            </select>
+            <label
+              className={`btn-champagne inline-flex h-9 items-center justify-center gap-1.5 px-3 text-[11px] font-semibold uppercase tracking-[0.1em] ${
+                uploadingPct !== null || stats.isFull ? 'pointer-events-none opacity-55' : 'cursor-pointer'
+              }`}
+            >
+              <Upload size={13} />
+              <span>
+                {stats.isFull
+                  ? 'Storage Full'
+                  : uploadingPct !== null
+                  ? `Uploading ${uploadingPct}%...`
+                  : 'Upload Image'}
+              </span>
+              <input
+                type="file"
+                disabled={uploadingPct !== null || stats.isFull}
+                accept="image/jpeg,image/png,image/webp,image/avif"
+                onChange={handleUpload}
+                className="sr-only"
+              />
+            </label>
+            {uploadingPct !== null && (
+              <div className="h-1.5 w-full overflow-hidden bg-[#1a1a1f]">
+                <div className="h-full bg-[#d8c39a] transition-all" style={{ width: `${uploadingPct}%` }} />
+              </div>
+            )}
+          </div>
         </div>
+      </div>
+
+      {/* Separate Folder-Wise Storage Usage */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {STORAGE_FOLDERS.map((f) => {
+          const info = stats.folderBreakdown[f.key];
+          const active = folderFilter === f.key;
+          return (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => setFolderFilter(active ? 'all' : f.key)}
+              className={`cursor-pointer border p-4 text-left transition-colors ${
+                active
+                  ? 'border-[#d8c39a] bg-[rgba(216,195,154,0.08)]'
+                  : 'border-[rgba(243,237,226,0.12)] bg-[#0f0f11] hover:border-[rgba(216,195,154,0.4)]'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#d8c39a]">
+                <FolderOpen size={13} />
+                <span>{f.label}</span>
+              </div>
+              <p className="m-0 mt-2 text-[19px] font-semibold text-[#f3ede2] tabular-nums">
+                {formatBytes(info.bytes)}
+              </p>
+              <p className="m-0 mt-0.5 text-[11.5px] text-[#a69e90] tabular-nums">
+                {info.count} file{info.count === 1 ? '' : 's'}
+                {info.imageCount !== info.count ? ` · ${info.imageCount} img` : ''}
+              </p>
+            </button>
+          );
+        })}
       </div>
 
       {/* Filters */}
@@ -179,20 +636,21 @@ export function AdminStoragePage() {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search filename or uploader..."
+            placeholder="Search filename, type, path, or uploader..."
             className="h-10 w-full border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] pl-9 pr-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
           />
         </div>
         <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+          value={folderFilter}
+          onChange={(e) => setFolderFilter(e.target.value as typeof folderFilter)}
           className="h-10 border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] px-3 text-[12px] text-[#f3ede2]"
         >
-          <option value="all">All Media</option>
-          <option value="product">Products</option>
-          <option value="qr">UPI QR</option>
-          <option value="banner">Banners</option>
-          <option value="category">Categories</option>
+          <option value="all">All Folders</option>
+          {STORAGE_FOLDERS.map((f) => (
+            <option key={f.key} value={f.key}>
+              {f.label} ({stats.folderBreakdown[f.key].count})
+            </option>
+          ))}
           <option value="unused">Unused Only ({stats.unusedCount})</option>
         </select>
         <select
@@ -205,42 +663,62 @@ export function AdminStoragePage() {
         </select>
       </div>
 
+      {liveUsage?.truncated && (
+        <p role="alert" className="m-0 border border-amber-400/45 bg-amber-400/10 px-4 py-2.5 text-[12.5px] text-amber-200">
+          Warning: One or more folders exceeded the listing limit (10,000 files). Displayed totals may be incomplete until archived files are cleaned up.
+        </p>
+      )}
+      {liveUsage?.folderErrors && liveUsage.folderErrors.length > 0 && (
+        <p className="m-0 border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-[12.5px] text-amber-200">
+          Could not list folder(s): {liveUsage.folderErrors.join(', ')}. Verify they exist in bucket "{SUPABASE_MEDIA_BUCKET}".
+        </p>
+      )}
       {error && <p className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-[13px] text-rose-200">{error}</p>}
       {notice && <p className="m-0 border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-[13px] text-emerald-200">{notice}</p>}
 
       {loading ? (
-        <p className="text-[14px] text-[#a69e90]">Loading storage registry...</p>
+        <p className="text-[14px] text-[#a69e90]">Loading live storage data...</p>
       ) : filtered.length === 0 ? (
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-10 text-center text-[14px] text-[#a69e90]">
-          No uploaded media files match this filter. Original 18 lookbook photos are bundled statically until imported and replaced.
+          No files found in this folder/filter. Original lookbook photos remain bundled statically until replaced.
         </div>
       ) : (
         <div className="overflow-x-auto border border-[rgba(243,237,226,0.12)]">
-          <table className="w-full min-w-[760px] border-collapse text-left text-[13px]">
+          <table className="w-full min-w-[840px] border-collapse text-left text-[13px]">
             <thead className="bg-[#141418] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
               <tr>
                 <th className="px-4 py-3">File</th>
-                <th className="px-4 py-3">Purpose</th>
+                <th className="px-4 py-3">Folder</th>
+                <th className="px-4 py-3">Type</th>
                 <th className="px-4 py-3">Linked To</th>
                 <th className="px-4 py-3">Size</th>
-                <th className="px-4 py-3">Uploaded</th>
+                <th className="px-4 py-3">Updated</th>
                 <th className="px-4 py-3 text-right">Delete</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[rgba(243,237,226,0.08)]">
-              {filtered.map((a) => {
-                const refs = linkedUrls.get(a.publicUrl) || [];
+              {filtered.map((r) => {
+                const refs = getRowRefs(r);
+                const isDeleting = deletingKey === r.key;
                 return (
-                  <tr key={a.id} className="bg-[#0f0f11]">
+                  <tr key={r.key} className="bg-[#0f0f11]">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
-                        <img src={a.publicUrl} alt="" className="h-10 w-10 bg-[#1a1a1f] object-cover" referrerPolicy="no-referrer" />
-                        <a href={a.publicUrl} target="_blank" rel="noopener noreferrer" className="text-[#f3ede2] hover:text-[#d8c39a]">
-                          {a.fileName}
-                        </a>
+                        {r.publicUrl ? (
+                          <img src={r.publicUrl} alt="" className="h-10 w-10 bg-[#1a1a1f] object-cover" referrerPolicy="no-referrer" />
+                        ) : (
+                          <div className="flex h-10 w-10 items-center justify-center bg-[#1a1a1f] text-[10px] text-[#7f786b]">FILE</div>
+                        )}
+                        <div className="min-w-0">
+                          <a href={r.publicUrl || '#'} target="_blank" rel="noopener noreferrer" className="block truncate text-[#f3ede2] hover:text-[#d8c39a]">
+                            {r.fileName}
+                          </a>
+                          <span className="block truncate text-[11px] text-[#7f786b]">{r.storagePath}</span>
+                        </div>
                       </div>
                     </td>
-                    <td className="px-4 py-3 uppercase text-[11px] text-[#a69e90]">{a.ownerType}</td>
+                    <td className="px-4 py-3 uppercase text-[11px] text-[#a69e90]">{r.folder}</td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-[#c7c0b3]">{r.mimeType}</td>
                     <td className="px-4 py-3 text-[12px]">
                       {refs.length > 0 ? (
                         <span className="text-emerald-300">{refs.join(', ')}</span>
@@ -248,21 +726,23 @@ export function AdminStoragePage() {
                         <span className="text-amber-200">Unused</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 tabular-nums text-[#c7c0b3]">{formatBytes(a.fileSizeBytes)}</td>
-                    <td className="px-4 py-3 text-[#a69e90]">{formatDateTime(a.createdAt)}</td>
+                    <td className="px-4 py-3 tabular-nums text-[#c7c0b3]">{formatBytes(r.fileSizeBytes)}</td>
+                    <td className="px-4 py-3 text-[#a69e90]">{formatDateTime(r.timestamp)}</td>
                     <td className="px-4 py-3 text-right">
-                      {pendingDeleteId === a.id ? (
+                      {pendingDeleteKey === r.key ? (
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleDelete(a)}
-                            className="cursor-pointer border border-rose-400 bg-rose-500/20 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-rose-200 hover:bg-rose-500/30"
+                            disabled={isDeleting}
+                            onClick={() => handleDelete(r)}
+                            className="cursor-pointer border border-rose-400 bg-rose-500/20 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
                           >
-                            Confirm
+                            {isDeleting ? 'Deleting...' : 'Confirm'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => setPendingDeleteId(null)}
+                            disabled={isDeleting}
+                            onClick={() => setPendingDeleteKey(null)}
                             className="cursor-pointer border border-[rgba(243,237,226,0.18)] bg-transparent px-2 py-1 text-[10px] uppercase tracking-[0.08em] text-[#a69e90] hover:text-[#f3ede2]"
                           >
                             Cancel
@@ -271,9 +751,9 @@ export function AdminStoragePage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setPendingDeleteId(a.id)}
+                          onClick={() => setPendingDeleteKey(r.key)}
                           className="cursor-pointer border border-[rgba(243,237,226,0.18)] bg-transparent p-1.5 text-[#a69e90] hover:border-rose-400 hover:text-rose-300"
-                          title="Delete"
+                          title={refs.length > 0 ? 'Referenced — unlink before deleting' : 'Delete'}
                         >
                           <Trash2 size={14} />
                         </button>

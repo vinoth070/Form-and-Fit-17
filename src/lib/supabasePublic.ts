@@ -46,7 +46,7 @@ export function getPublicSupabaseClient(): SupabaseClient | null {
  */
 export function getPublicProductImageUrl(
   storagePath: string,
-  bucket = 'product-media'
+  bucket = 'form-fit-media'
 ): string | null {
   if (!storagePath) return null;
   if (/^https:\/\//i.test(storagePath) || storagePath.startsWith('/')) {

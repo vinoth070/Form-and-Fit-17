@@ -18,7 +18,6 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'offline.html',
         ],
         manifest: {
           id: '/',
@@ -62,8 +61,12 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**', '**/src/assets/images/**'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/sw\.js$/, /^\/workbox-.*\.js$/],
           runtimeCaching: [
+            {
+              urlPattern: ({url}) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: ({url}) => url.pathname.startsWith('/assets/aistudio/'),
               handler: 'NetworkFirst',
@@ -110,8 +113,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like
@@ -143,15 +145,27 @@ export default defineConfig(() => {
           const runtimeSecrets = [
             process.env.SUPABASE_SECRET_KEY,
             process.env.SUPABASE_SERVICE_ROLE_KEY,
+            process.env.FIREBASE_PRIVATE_KEY,
           ].filter((v): v is string => typeof v === 'string' && v.trim().length >= 12);
 
-          const forbiddenPatterns = [
+          const rawSecretPatterns = [
             /sb_secret_[A-Za-z0-9_-]{8,}/,
+            /-----BEGIN (?:RSA |EC )?PRIVATE KEY-----/,
+          ];
+
+          const codeRefPatterns = [
             /process\.env\.SUPABASE_SECRET_KEY/,
             /import\.meta\.env\.SUPABASE_SECRET_KEY/,
             /process\.env\.SUPABASE_SERVICE_ROLE_KEY/,
             /import\.meta\.env\.SUPABASE_SERVICE_ROLE_KEY/,
+            /process\.env\.FIREBASE_PRIVATE_KEY/,
+            /import\.meta\.env\.FIREBASE_PRIVATE_KEY/,
           ];
+
+          const stripJsComments = (src: string): string =>
+            src
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/^\s*\/\/.*$/gm, '');
 
           const walkJs = (dir: string): string[] => {
             const out: string[] = [];
@@ -167,8 +181,14 @@ export default defineConfig(() => {
 
           for (const file of walkJs(distDir)) {
             const content = fs.readFileSync(file, 'utf8');
-            for (const pat of forbiddenPatterns) {
+            for (const pat of rawSecretPatterns) {
               if (pat.test(content)) {
+                throw new Error(`Security guard blocked build: secret value pattern detected in ${path.relative(distDir, file)}`);
+              }
+            }
+            const stripped = stripJsComments(content);
+            for (const pat of codeRefPatterns) {
+              if (pat.test(stripped)) {
                 throw new Error(`Security guard blocked build: secret reference pattern detected in ${path.relative(distDir, file)}`);
               }
             }
@@ -180,13 +200,99 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'dev-sw-kill-switch',
+        apply: 'serve',
+        configureServer(server) {
+          const swKillSwitch = [
+            'self.addEventListener("install", () => self.skipWaiting());',
+            'self.addEventListener("activate", (event) => {',
+            '  event.waitUntil((async () => {',
+            '    try {',
+            '      const keys = await caches.keys();',
+            '      await Promise.all(keys.map((k) => caches.delete(k)));',
+            '    } catch {}',
+            '    try {',
+            '      await self.registration.unregister();',
+            '    } catch {}',
+            '  })());',
+            '});',
+            '',
+          ].join('\n');
+
+          const devManifest = JSON.stringify(
+            {
+              id: '/',
+              name: 'FORM & FIT',
+              short_name: 'FORM & FIT',
+              theme_color: '#080809',
+              background_color: '#080809',
+              display: 'standalone',
+              start_url: '/',
+              scope: '/',
+              icons: [
+                { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+                { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+              ],
+            },
+            null,
+            2
+          );
+
+          server.middlewares.use((req, res, next) => {
+            const rawUrl = req.url || '';
+            const pathname = rawUrl.split('?')[0];
+            if (pathname === '/dev-sw.js' || pathname === '/sw.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+              res.setHeader('Service-Worker-Allowed', '/');
+              res.end(swKillSwitch);
+              return;
+            }
+            if (pathname === '/registerSW.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+              res.end('// dev service worker registration disabled\n');
+              return;
+            }
+            if (pathname === '/manifest.webmanifest') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.end(devManifest);
+              return;
+            }
+            next();
+          });
+        },
+      },
     ],
     // Strictly allow only VITE_-prefixed public variables in browser bundles.
     envPrefix: ['VITE_'],
+    build: {
+      minify: true,
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: [
+        'react',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-dom',
+        'react-dom/client',
+        'react-router-dom',
+        'lucide-react',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'firebase/storage',
+        '@supabase/supabase-js',
+        'three',
+        'three/addons/environments/RoomEnvironment.js',
+      ],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

@@ -204,8 +204,11 @@ export function CheckoutPage() {
         paymentMethod,
         customerNote: form.customerNote,
         couponCode: appliedCoupon?.code,
+        preserveCart: paymentMethod === 'whatsapp',
       });
-      clearLocalCart();
+      if (paymentMethod !== 'whatsapp') {
+        clearLocalCart();
+      }
       navigate(`/order-confirmation/${order.publicOrderNumber}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Order could not be placed. Please retry.');

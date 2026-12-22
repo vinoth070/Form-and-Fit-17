@@ -42,17 +42,40 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="mt-3 text-[13.5px] leading-relaxed text-[#a69e90]">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                this.setState({ hasError: false, message: '' });
-                window.location.href = '/';
-              }}
-              className="btn-champagne mt-6 inline-flex h-11 cursor-pointer items-center justify-center gap-2 px-6 text-[12px] font-semibold uppercase tracking-[0.12em]"
-            >
-              <RefreshCw size={14} strokeWidth={1.8} />
-              <span>Return Home</span>
-            </button>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    if ('caches' in window) {
+                      const keys = await caches.keys();
+                      await Promise.all(keys.map((k) => caches.delete(k)));
+                    }
+                    if ('serviceWorker' in navigator) {
+                      const regs = await navigator.serviceWorker.getRegistrations();
+                      await Promise.all(regs.map((r) => r.unregister()));
+                    }
+                  } catch {
+                    // Continue with reload even if cache cleanup fails
+                  }
+                  window.location.reload();
+                }}
+                className="btn-champagne inline-flex h-11 cursor-pointer items-center justify-center gap-2 px-6 text-[12px] font-semibold uppercase tracking-[0.12em]"
+              >
+                <RefreshCw size={14} strokeWidth={1.8} />
+                <span>Reload Page</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, message: '' });
+                  window.location.href = '/';
+                }}
+                className="btn-outline-luxury inline-flex h-11 cursor-pointer items-center justify-center px-6 text-[12px] font-semibold uppercase tracking-[0.12em]"
+              >
+                Return Home
+              </button>
+            </div>
           </div>
         </div>
       );
