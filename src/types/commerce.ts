@@ -214,6 +214,7 @@ export interface OrderRecord {
   subtotalInr: number;
   shippingFeeInr: number;
   discountInr: number;
+  couponCode?: string;
   totalInr: number;
   currency: 'INR';
   paymentMethod: PaymentMethod;
@@ -297,7 +298,7 @@ export interface MediaAssetRecord {
   bucket: string;
   storagePath: string;
   publicUrl: string;
-  ownerType: 'product' | 'qr' | 'category' | 'seed';
+  ownerType: 'product' | 'qr' | 'category' | 'banner' | 'seed' | 'other';
   ownerId?: string;
   fileName: string;
   fileSizeBytes: number;
@@ -315,4 +316,84 @@ export interface AuditLogRecord {
   entityId: string;
   summary: string;
   createdAt?: unknown;
+}
+
+export interface CouponRecord {
+  id: string;
+  code: string;
+  description?: string;
+  discountType: 'percentage' | 'fixed';
+  discountValue: number;
+  minOrderInr: number;
+  maxDiscountInr?: number | null;
+  usageLimit?: number | null;
+  perCustomerLimit?: number | null;
+  usedCount: number;
+  categorySlugs?: string[];
+  expiresAt?: string | null;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AnnouncementRecord {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl?: string;
+  linkUrl?: string;
+  location: 'top_banner' | 'storefront';
+  priority: number;
+  startDate?: string | null;
+  endDate?: string | null;
+  isActive: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type SupportTicketCategory =
+  | 'order'
+  | 'payment'
+  | 'delivery'
+  | 'product'
+  | 'return'
+  | 'website'
+  | 'other';
+
+export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
+
+export interface SupportTicketRecord {
+  id: string;
+  customerId?: string | null;
+  customerName: string;
+  email: string;
+  phone: string;
+  orderNumber?: string;
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+  status: SupportTicketStatus;
+  adminReply?: string;
+  internalNote?: string;
+  repliedBy?: string;
+  repliedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ProductReviewRecord {
+  id: string;
+  productId: string;
+  productSlug: string;
+  productName: string;
+  customerId: string;
+  customerName: string;
+  rating: number;
+  title?: string;
+  comment: string;
+  verifiedPurchase: boolean;
+  status: 'visible' | 'hidden' | 'flagged';
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }

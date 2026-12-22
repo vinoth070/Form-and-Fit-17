@@ -43,9 +43,11 @@ import {
 } from './seedData';
 import type {
   AdminInvitationRecord,
+  AnnouncementRecord,
   AuditLogRecord,
   CartItemRecord,
   CategoryRecord,
+  CouponRecord,
   CustomerAddress,
   MediaAssetRecord,
   OrderItemSnapshot,
@@ -56,11 +58,16 @@ import type {
   PaymentStatus,
   PaymentSubmissionRecord,
   ProductRecord,
+  ProductReviewRecord,
   ShippingAddressSnapshot,
   SizeGuideRecord,
   StaffRoleRecord,
   StaffRoleType,
   StoreSettings,
+  SupportTicketCategory,
+  SupportTicketRecord,
+  SupportTicketStatus,
+  UserProfile,
 } from '../types/commerce';
 
 // ---------------------------------------------------------------------------
@@ -699,6 +706,7 @@ export async function createOrderTransactional(params: {
   shippingAddress: ShippingAddressSnapshot;
   paymentMethod: PaymentMethod;
   customerNote?: string;
+  couponCode?: string;
 }): Promise<OrderRecord> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to place an order.');
@@ -766,8 +774,39 @@ export async function createOrderTransactional(params: {
       const qualifiesFree =
         (settings.freeShippingAboveInr || 0) > 0 && subtotalInr >= (settings.freeShippingAboveInr || 0);
       const shippingFeeInr = qualifiesFree ? 0 : Math.max(0, Number(settings.shippingFeeInr) || 0);
-      const discountInr = 0;
-      const totalInr = subtotalInr + shippingFeeInr - discountInr;
+
+      // Re-validate coupon authoritatively inside the transaction (never trust client discounts)
+      let discountInr = 0;
+      let appliedCouponCode = '';
+      if (params.couponCode && params.couponCode.trim()) {
+        const cleanCode = params.couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        const couponSnap = await tx.get(doc(db, 'coupons', cleanCode));
+        if (!couponSnap.exists()) {
+          throw new Error(`Coupon "${cleanCode}" is invalid or no longer active.`);
+        }
+        const coupon = couponSnap.data() as CouponRecord;
+        if (!coupon.isActive) throw new Error(`Coupon "${cleanCode}" is disabled.`);
+        if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
+          throw new Error(`Coupon "${cleanCode}" has expired.`);
+        }
+        if (subtotalInr < (coupon.minOrderInr || 0)) {
+          throw new Error(`Minimum order of ₹${coupon.minOrderInr} required for coupon "${cleanCode}".`);
+        }
+        if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) {
+          throw new Error(`Coupon "${cleanCode}" has reached its usage limit.`);
+        }
+        const rawDiscount =
+          coupon.discountType === 'percentage'
+            ? Math.round((subtotalInr * Number(coupon.discountValue)) / 100)
+            : Number(coupon.discountValue);
+        const capped = coupon.maxDiscountInr && coupon.maxDiscountInr > 0
+          ? Math.min(rawDiscount, Number(coupon.maxDiscountInr))
+          : rawDiscount;
+        discountInr = Math.max(0, Math.min(subtotalInr, Math.round(capped)));
+        appliedCouponCode = cleanCode;
+      }
+
+      const totalInr = Math.max(0, subtotalInr + shippingFeeInr - discountInr);
 
       const orderDoc = {
         publicOrderNumber,
@@ -781,6 +820,7 @@ export async function createOrderTransactional(params: {
         subtotalInr,
         shippingFeeInr,
         discountInr,
+        ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}),
         totalInr,
         currency: 'INR' as const,
         paymentMethod: params.paymentMethod,
@@ -1221,3 +1261,413 @@ export async function saveSizeGuide(guide: Omit<SizeGuideRecord, 'updatedAt'>): 
     handleFirestoreError(err, OperationType.WRITE, `sizeGuides/${guide.id}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Quick Inventory Stock Adjustment (Admin / Catalogue Manager)
+// ---------------------------------------------------------------------------
+export async function updateProductStockAdmin(params: {
+  product: ProductRecord;
+  variants: Array<{ size: string; stock: number; available: boolean; sku?: string }>;
+  totalStock: number;
+}): Promise<void> {
+  try {
+    const stockQuantity = Math.max(0, Math.floor(params.totalStock));
+    await updateDoc(doc(db, 'products', params.product.id), {
+      variants: params.variants,
+      stockQuantity,
+      stockStatus: computeStockStatus(stockQuantity),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      action: 'UPDATE_STOCK',
+      entityType: 'product',
+      entityId: params.product.id,
+      summary: `Updated stock for "${params.product.name}" to ${stockQuantity}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `products/${params.product.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Customers Directory (Admin / Owner)
+// ---------------------------------------------------------------------------
+export async function fetchCustomersAdmin(): Promise<UserProfile[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(250)));
+    return snap.docs.map((d) => d.data() as UserProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Coupons & Checkout Validation
+// ---------------------------------------------------------------------------
+export async function fetchAllCouponsAdmin(): Promise<CouponRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'coupons'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CouponRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'coupons');
+  }
+}
+
+export async function saveCouponAdmin(
+  input: Omit<CouponRecord, 'id' | 'usedCount' | 'createdAt' | 'updatedAt'>,
+  existingUsedCount = 0
+): Promise<string> {
+  const code = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (code.length < 2) throw new Error('Coupon code must be at least 2 letters or numbers.');
+  if (input.discountValue <= 0) throw new Error('Discount value must be greater than zero.');
+  try {
+    await setDoc(doc(db, 'coupons', code), {
+      code,
+      description: (input.description || '').trim().slice(0, 240),
+      discountType: input.discountType,
+      discountValue: Number(input.discountValue),
+      minOrderInr: Math.max(0, Number(input.minOrderInr) || 0),
+      maxDiscountInr: input.maxDiscountInr && input.maxDiscountInr > 0 ? Number(input.maxDiscountInr) : null,
+      usageLimit: input.usageLimit && input.usageLimit > 0 ? Math.floor(input.usageLimit) : null,
+      perCustomerLimit: input.perCustomerLimit && input.perCustomerLimit > 0 ? Math.floor(input.perCustomerLimit) : null,
+      usedCount: existingUsedCount,
+      categorySlugs: input.categorySlugs || [],
+      expiresAt: input.expiresAt || null,
+      isActive: Boolean(input.isActive),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      action: 'SAVE_COUPON',
+      entityType: 'coupon',
+      entityId: code,
+      summary: `Saved coupon ${code} (${input.discountType} ${input.discountValue})`,
+    });
+    return code;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `coupons/${code}`);
+  }
+}
+
+export async function deleteCouponAdmin(code: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'coupons', code));
+    await recordAuditLog({
+      action: 'DELETE_COUPON',
+      entityType: 'coupon',
+      entityId: code,
+      summary: `Deleted coupon ${code}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `coupons/${code}`);
+  }
+}
+
+export async function validateCouponForSubtotal(
+  rawCode: string,
+  subtotalInr: number
+): Promise<{ valid: boolean; discountInr: number; coupon?: CouponRecord; message: string }> {
+  const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!code) return { valid: false, discountInr: 0, message: 'Enter a coupon code.' };
+  try {
+    const snap = await getDoc(doc(db, 'coupons', code));
+    if (!snap.exists()) return { valid: false, discountInr: 0, message: `Coupon "${code}" was not found or is inactive.` };
+    const c = { id: snap.id, ...(snap.data() as Omit<CouponRecord, 'id'>) };
+    if (!c.isActive) return { valid: false, discountInr: 0, message: `Coupon "${code}" is currently disabled.` };
+    if (c.expiresAt && new Date(c.expiresAt).getTime() < Date.now()) {
+      return { valid: false, discountInr: 0, message: `Coupon "${code}" has expired.` };
+    }
+    if (subtotalInr < (c.minOrderInr || 0)) {
+      return { valid: false, discountInr: 0, message: `Add ₹${Math.ceil(c.minOrderInr - subtotalInr)} more to use "${code}".` };
+    }
+    if (c.usageLimit && c.usedCount >= c.usageLimit) {
+      return { valid: false, discountInr: 0, message: `Coupon "${code}" has reached its usage limit.` };
+    }
+    const raw = c.discountType === 'percentage' ? Math.round((subtotalInr * c.discountValue) / 100) : c.discountValue;
+    const capped = c.maxDiscountInr && c.maxDiscountInr > 0 ? Math.min(raw, c.maxDiscountInr) : raw;
+    const discountInr = Math.max(0, Math.min(subtotalInr, Math.round(capped)));
+    return { valid: true, discountInr, coupon: c, message: `Coupon "${code}" applied — you save ₹${discountInr}.` };
+  } catch {
+    return { valid: false, discountInr: 0, message: `Coupon "${code}" is invalid or unavailable.` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Storefront Announcements
+// ---------------------------------------------------------------------------
+export async function fetchActiveAnnouncements(): Promise<AnnouncementRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'announcements'), where('isActive', '==', true), limit(20))
+    );
+    const now = Date.now();
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AnnouncementRecord, 'id'>) }))
+      .filter((a) => {
+        if (a.startDate && new Date(a.startDate).getTime() > now) return false;
+        if (a.endDate && new Date(a.endDate).getTime() < now) return false;
+        return true;
+      })
+      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAllAnnouncementsAdmin(): Promise<AnnouncementRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'announcements'), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AnnouncementRecord, 'id'>) }))
+      .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'announcements');
+  }
+}
+
+export async function saveAnnouncementAdmin(
+  input: Omit<AnnouncementRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || generateId('ann');
+  try {
+    await setDoc(doc(db, 'announcements', id), {
+      title: input.title.trim().slice(0, 160),
+      description: input.description.trim().slice(0, 800),
+      imageUrl: (input.imageUrl || '').trim().slice(0, 800),
+      linkUrl: (input.linkUrl || '').trim().slice(0, 400),
+      location: input.location,
+      priority: Number(input.priority) || 1,
+      startDate: input.startDate || null,
+      endDate: input.endDate || null,
+      isActive: Boolean(input.isActive),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      action: existingId ? 'UPDATE_ANNOUNCEMENT' : 'CREATE_ANNOUNCEMENT',
+      entityType: 'announcement',
+      entityId: id,
+      summary: `Saved announcement "${input.title}"`,
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `announcements/${id}`);
+  }
+}
+
+export async function deleteAnnouncementAdmin(id: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'announcements', id));
+    await recordAuditLog({
+      action: 'DELETE_ANNOUNCEMENT',
+      entityType: 'announcement',
+      entityId: id,
+      summary: `Deleted announcement "${title}"`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `announcements/${id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Customer Help & Support Inbox
+// ---------------------------------------------------------------------------
+export async function submitSupportTicket(params: {
+  customerId?: string | null;
+  customerName: string;
+  email: string;
+  phone: string;
+  orderNumber?: string;
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+}): Promise<string> {
+  const id = generateId('tkt');
+  try {
+    await setDoc(doc(db, 'supportTickets', id), {
+      customerId: params.customerId || null,
+      customerName: params.customerName.trim().slice(0, 120),
+      email: params.email.trim().slice(0, 160),
+      phone: params.phone.trim().slice(0, 20),
+      orderNumber: (params.orderNumber || '').trim().toUpperCase().slice(0, 40),
+      category: params.category,
+      subject: params.subject.trim().slice(0, 160),
+      message: params.message.trim().slice(0, 2500),
+      status: 'open',
+      adminReply: '',
+      internalNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `supportTickets/${id}`);
+  }
+}
+
+export async function fetchMySupportTickets(uid: string): Promise<SupportTicketRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'supportTickets'), where('customerId', '==', uid), limit(40))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAllSupportTicketsAdmin(): Promise<SupportTicketRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'supportTickets'), limit(200)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'supportTickets');
+  }
+}
+
+export async function updateSupportTicketAdmin(params: {
+  id: string;
+  status: SupportTicketStatus;
+  adminReply?: string;
+  internalNote?: string;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required.');
+  try {
+    await updateDoc(doc(db, 'supportTickets', params.id), {
+      status: params.status,
+      ...(params.adminReply !== undefined ? { adminReply: params.adminReply.trim().slice(0, 2500) } : {}),
+      ...(params.internalNote !== undefined ? { internalNote: params.internalNote.trim().slice(0, 1000) } : {}),
+      repliedBy: (user.email || user.uid).slice(0, 160),
+      repliedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      action: 'UPDATE_SUPPORT_TICKET',
+      entityType: 'supportTicket',
+      entityId: params.id,
+      summary: `Updated ticket ${params.id} -> ${params.status}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `supportTickets/${params.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Product Ratings & Reviews
+// ---------------------------------------------------------------------------
+export async function fetchVisibleProductReviews(productId: string): Promise<ProductReviewRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'productReviews'),
+        where('productId', '==', productId),
+        where('status', '==', 'visible'),
+        limit(100)
+      )
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReviewRecord, 'id'>) }));
+  } catch {
+    return [];
+  }
+}
+
+export async function submitProductReview(params: {
+  product: ProductRecord;
+  rating: number;
+  title?: string;
+  comment: string;
+  customerName: string;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in to submit a product review.');
+  const rating = Math.min(5, Math.max(1, Math.round(params.rating)));
+  const comment = params.comment.trim();
+  if (comment.length < 5) throw new Error('Please write at least a short review (5+ characters).');
+
+  // Deterministic review ID prevents duplicate reviews per customer per product
+  const reviewId = `${params.product.id}_${user.uid}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const existing = await getDoc(doc(db, 'productReviews', reviewId));
+  if (existing.exists()) {
+    throw new Error('You have already submitted a review for this product.');
+  }
+
+  // Check verified purchase best-effort against signed-in customer's own orders
+  let verifiedPurchase = false;
+  try {
+    const orders = await fetchCustomerOrders(user.uid);
+    verifiedPurchase = orders.some(
+      (o) =>
+        o.paymentStatus === 'verified' &&
+        (o.items || []).some((item) => item.productId === params.product.id)
+    );
+  } catch {
+    verifiedPurchase = false;
+  }
+
+  try {
+    await setDoc(doc(db, 'productReviews', reviewId), {
+      productId: params.product.id,
+      productSlug: params.product.slug,
+      productName: params.product.name,
+      customerId: user.uid,
+      customerName: params.customerName.trim().slice(0, 120) || user.displayName || 'Customer',
+      rating,
+      title: (params.title || '').trim().slice(0, 140),
+      comment: comment.slice(0, 1500),
+      verifiedPurchase,
+      status: 'visible',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `productReviews/${reviewId}`);
+  }
+}
+
+export async function fetchAllReviewsAdmin(): Promise<ProductReviewRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'productReviews'), limit(250)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReviewRecord, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'productReviews');
+  }
+}
+
+export async function moderateReviewAdmin(
+  reviewId: string,
+  status: 'visible' | 'hidden' | 'flagged',
+  adminNote = ''
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'productReviews', reviewId), {
+      status,
+      adminNote: adminNote.trim().slice(0, 400),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      action: `REVIEW_${status.toUpperCase()}`,
+      entityType: 'productReview',
+      entityId: reviewId,
+      summary: `Marked review ${reviewId} as ${status}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `productReviews/${reviewId}`);
+  }
+}
+
+export async function deleteReviewAdmin(reviewId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'productReviews', reviewId));
+    await recordAuditLog({
+      action: 'DELETE_REVIEW',
+      entityType: 'productReview',
+      entityId: reviewId,
+      summary: `Deleted review ${reviewId}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `productReviews/${reviewId}`);
+  }
+}
+

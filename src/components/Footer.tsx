@@ -55,6 +55,9 @@ export function Footer() {
               <Link to="/account" className="transition-colors hover:text-[#d8c39a]">
                 My Account
               </Link>
+              <Link to="/help" className="transition-colors hover:text-[#d8c39a]">
+                Help &amp; Support
+              </Link>
               <Link to="/contact" className="transition-colors hover:text-[#d8c39a]">
                 Contact
               </Link>

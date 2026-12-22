@@ -96,6 +96,77 @@ function estimateShirtSize(chestIn: number, fit: FitPref): string {
   return 'XXL';
 }
 
+function estimateShoulderSize(shoulderIn: number, fit: FitPref): string {
+  const offset = fit === 'slim' ? -0.2 : fit === 'relaxed' ? 0.4 : 0;
+  const target = shoulderIn + offset;
+  if (target <= 17.2) return 'S';
+  if (target <= 17.85) return 'M';
+  if (target <= 18.6) return 'L';
+  if (target <= 19.35) return 'XL';
+  return 'XXL';
+}
+
+interface ShirtFitResult {
+  recommended: string;
+  chestSize: string;
+  shoulderSize: string;
+  note: string;
+  alternateSize: string | null;
+  scores: Array<{ size: string; pct: number; chestDiff: number; shoulderDiff: number }>;
+}
+
+function calculateShirtFit(chestIn: number, shoulderIn: number, fit: FitPref): ShirtFitResult {
+  const chestOffset = fit === 'slim' ? -0.5 : fit === 'relaxed' ? 1.5 : 0;
+  const shoulderOffset = fit === 'slim' ? -0.2 : fit === 'relaxed' ? 0.4 : 0;
+  const targetChest = chestIn + chestOffset;
+  const targetShoulder = shoulderIn + shoulderOffset;
+
+  const chestSize = estimateShirtSize(chestIn, fit);
+  const shoulderSize = estimateShoulderSize(shoulderIn, fit);
+
+  const scores = SHIRT_ROWS.map((row) => {
+    const chestDiff = Number((row.chest - targetChest).toFixed(1));
+    const shoulderDiff = Number((row.shoulder - targetShoulder).toFixed(1));
+    // Shoulder fit is weighted strongly because shoulders are hardest to alter.
+    const penalty = Math.abs(chestDiff) * 9 + Math.abs(shoulderDiff) * 18;
+    const pct = Math.max(15, Math.min(99, Math.round(100 - penalty)));
+    return { size: row.size, pct, chestDiff, shoulderDiff };
+  });
+
+  const bestIdx = SHIRT_ROWS.findIndex(
+    (r) => r.size === scores.reduce((a, b) => (b.pct > a.pct ? b : a)).size
+  );
+  const chestIdx = SHIRT_ROWS.findIndex((r) => r.size === chestSize);
+  const shoulderIdx = SHIRT_ROWS.findIndex((r) => r.size === shoulderSize);
+
+  let recommendedIdx = bestIdx;
+  let note = 'Balanced match across both your chest and shoulder measurements.';
+  let alternateSize: string | null = null;
+
+  if (shoulderIdx > chestIdx) {
+    recommendedIdx = shoulderIdx;
+    alternateSize = chestSize;
+    note = `Your shoulders align with ${shoulderSize} while your chest aligns with ${chestSize}. We recommend ${shoulderSize} for natural shoulder drape — it can be lightly tapered at the waist if needed.`;
+  } else if (chestIdx > shoulderIdx) {
+    recommendedIdx = chestIdx;
+    alternateSize = shoulderSize;
+    note = `Your chest aligns with ${chestSize} while your shoulders align with ${shoulderSize}. We recommend ${chestSize} so buttons sit flat without pulling.`;
+  } else if (fit === 'slim') {
+    note = 'Tailored close match across chest and shoulders. Consider sizing up one step if you prefer extra movement.';
+  } else if (fit === 'relaxed') {
+    note = 'Comfortable relaxed ease across shoulders and torso for effortless everyday wear.';
+  }
+
+  return {
+    recommended: SHIRT_ROWS[recommendedIdx]?.size || 'M',
+    chestSize,
+    shoulderSize,
+    note,
+    alternateSize,
+    scores,
+  };
+}
+
 function estimateBottomSize(waistIn: number, fit: FitPref): string {
   const offset = fit === 'slim' ? 0 : fit === 'relaxed' ? 1.2 : 0.4;
   const target = waistIn + offset;
@@ -119,6 +190,7 @@ export function SizeFitGuideModal({
   // Interactive Size Finder state (stored internally in inches)
   const [finderGarment, setFinderGarment] = useState<'shirt' | 'bottom'>('shirt');
   const [chestIn, setChestIn] = useState<number>(40);
+  const [shoulderIn, setShoulderIn] = useState<number>(17.5);
   const [waistIn, setWaistIn] = useState<number>(32);
   const [fitPref, setFitPref] = useState<FitPref>('regular');
 
@@ -156,11 +228,16 @@ export function SizeFitGuideModal({
     };
   }, [open, onClose]);
 
+  const shirtFit = useMemo(
+    () => calculateShirtFit(chestIn, shoulderIn, fitPref),
+    [chestIn, shoulderIn, fitPref]
+  );
+
   const suggestedSize = useMemo(() => {
     return finderGarment === 'shirt'
-      ? estimateShirtSize(chestIn, fitPref)
+      ? shirtFit.recommended
       : estimateBottomSize(waistIn, fitPref);
-  }, [finderGarment, chestIn, waistIn, fitPref]);
+  }, [finderGarment, shirtFit.recommended, waistIn, fitPref]);
 
   if (!open) return null;
 
@@ -562,6 +639,46 @@ export function SizeFitGuideModal({
                   </div>
                 </div>
 
+                {finderGarment === 'shirt' && (
+                  <div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <label
+                        htmlFor="ff-shoulder-slider"
+                        className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#d8c39a]"
+                      >
+                        2b. Shoulder Width
+                      </label>
+                      <span className="text-[15px] font-semibold text-[#f3ede2] tabular-nums">
+                        {formatMeasure(shoulderIn, unit)}
+                      </span>
+                    </div>
+                    <input
+                      id="ff-shoulder-slider"
+                      type="range"
+                      min={16}
+                      max={21}
+                      step={0.1}
+                      value={shoulderIn}
+                      onChange={(e) => setShoulderIn(Number(e.target.value))}
+                      className="mt-3 w-full cursor-pointer accent-[#d8c39a]"
+                    />
+                    <div className="mt-1 flex justify-between text-[11px] text-[#a69e90] tabular-nums">
+                      <span>{formatMeasure(16, unit)}</span>
+                      <span>{formatMeasure(21, unit)}</span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2 text-[11.5px]">
+                      <div className="border border-[rgba(243,237,226,0.1)] bg-[#0c0c0f] px-3 py-2">
+                        <span className="text-[#7f786b]">Chest match:</span>{' '}
+                        <strong className="text-[#f3ede2]">{shirtFit.chestSize}</strong>
+                      </div>
+                      <div className="border border-[rgba(243,237,226,0.1)] bg-[#0c0c0f] px-3 py-2">
+                        <span className="text-[#7f786b]">Shoulder match:</span>{' '}
+                        <strong className="text-[#f3ede2]">{shirtFit.shoulderSize}</strong>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <p className="m-0 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#d8c39a]">
                     3. Preferred Fit
@@ -592,16 +709,48 @@ export function SizeFitGuideModal({
                 </div>
               </div>
 
-              <div className="flex flex-col items-center justify-center border border-[rgba(216,195,154,0.3)] bg-[#0c0c0f] p-6 text-center">
-                <p className="m-0 text-[10px] font-medium uppercase tracking-[0.2em] text-[#d8c39a]">
-                  Suggested Reference Size
-                </p>
-                <p className="mt-3 font-display text-[64px] font-normal leading-none text-[#f3ede2] tabular-nums">
-                  {suggestedSize}
-                </p>
-                <p className="mt-2 text-[12px] text-[#a69e90]">
-                  Based on {fitPref} fit preference. Standard reference only.
-                </p>
+              <div className="flex flex-col justify-between border border-[rgba(216,195,154,0.3)] bg-[#0c0c0f] p-6 text-center">
+                <div>
+                  <p className="m-0 text-[10px] font-medium uppercase tracking-[0.2em] text-[#d8c39a]">
+                    Recommended Fit Size
+                  </p>
+                  <p className="mt-3 font-display text-[64px] font-normal leading-none text-[#f3ede2] tabular-nums">
+                    {suggestedSize}
+                  </p>
+                  <p className="mt-2 text-[12px] leading-relaxed text-[#a69e90]">
+                    {finderGarment === 'shirt'
+                      ? shirtFit.note
+                      : `Based on ${fitPref} fit preference. Standard reference only.`}
+                  </p>
+                  {finderGarment === 'shirt' && shirtFit.alternateSize && (
+                    <p className="mt-2 text-[11px] uppercase tracking-[0.12em] text-[#d8c39a]">
+                      Alternate close size: {shirtFit.alternateSize}
+                    </p>
+                  )}
+
+                  {finderGarment === 'shirt' && (
+                    <div className="mt-4 space-y-2 border-t border-[rgba(243,237,226,0.08)] pt-4 text-left">
+                      <p className="m-0 text-[10px] uppercase tracking-[0.14em] text-[#7f786b]">
+                        Size Match Score
+                      </p>
+                      {shirtFit.scores.map((s) => (
+                        <div key={s.size} className="flex items-center gap-2 text-[11px] tabular-nums">
+                          <span className={`w-8 font-semibold ${s.size === suggestedSize ? 'text-[#d8c39a]' : 'text-[#a69e90]'}`}>
+                            {s.size}
+                          </span>
+                          <div className="h-1.5 flex-1 bg-[#1b1b22]">
+                            <div
+                              className={s.size === suggestedSize ? 'h-full bg-[#d8c39a]' : 'h-full bg-[rgba(243,237,226,0.28)]'}
+                              style={{ width: `${s.pct}%` }}
+                            />
+                          </div>
+                          <span className="w-8 text-right text-[#a69e90]">{s.pct}%</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={viewInChart}

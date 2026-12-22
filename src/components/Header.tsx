@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
 import { BRAND } from '../data/brand';
+import { BagDrawer } from './BagDrawer';
 
 const NAV_ITEMS = [
   { label: 'Home', href: '#home', to: '/' },
@@ -49,6 +50,7 @@ export function Header() {
   const isHome = location.pathname === '/';
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [bagOpen, setBagOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [activeHref, setActiveHref] = useState('#runway');
 
@@ -161,11 +163,12 @@ export function Header() {
               </span>
             )}
           </Link>
-          <Link
-            to="/cart"
-            className="header-icon-link relative"
-            aria-label={`Cart (${cartCount})`}
-            title="Cart"
+          <button
+            type="button"
+            onClick={() => setBagOpen(true)}
+            className="header-icon-link relative cursor-pointer"
+            aria-label={`Shopping bag (${cartCount})`}
+            title="Shopping Bag"
           >
             <ShoppingBag size={16} strokeWidth={1.7} />
             {cartCount > 0 && (
@@ -173,7 +176,7 @@ export function Header() {
                 {cartCount}
               </span>
             )}
-          </Link>
+          </button>
           <Link
             to="/account"
             className="header-icon-link"
@@ -285,6 +288,8 @@ export function Header() {
           </div>
         </div>
       )}
+
+      <BagDrawer open={bagOpen} onClose={() => setBagOpen(false)} />
     </>
   );
 }

@@ -1,23 +1,36 @@
-import { AlertTriangle, Database, Download, RefreshCw, Sparkles } from 'lucide-react';
+import { Database, Download, RefreshCw, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
 import {
   fetchAllOrdersAdmin,
   fetchAllProductsAdmin,
+  fetchAllReviewsAdmin,
+  fetchAllSupportTicketsAdmin,
+  fetchCustomersAdmin,
   fetchMediaAssetsAdmin,
   seedInitialDraftCatalog,
 } from '../../lib/firestoreService';
 import { downloadCsv, formatBytes, formatInr, safeTimestampMs } from '../../lib/format';
-import type { MediaAssetRecord, OrderRecord, ProductRecord } from '../../types/commerce';
+import type {
+  MediaAssetRecord,
+  OrderRecord,
+  ProductRecord,
+  ProductReviewRecord,
+  SupportTicketRecord,
+  UserProfile,
+} from '../../types/commerce';
 
 type RangeKey = 'today' | '7d' | '30d' | '90d' | 'all';
 
 export function AdminOverviewPage() {
-  const { settings, canManageCatalogue, canManageOrders, refreshCatalog } = useStore();
+  const { settings, isAdminOrOwner, canManageCatalogue, canManageOrders, refreshCatalog } = useStore();
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [assets, setAssets] = useState<MediaAssetRecord[]>([]);
+  const [customers, setCustomers] = useState<UserProfile[]>([]);
+  const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
+  const [reviews, setReviews] = useState<ProductReviewRecord[]>([]);
   const [range, setRange] = useState<RangeKey>('30d');
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
@@ -28,20 +41,26 @@ export function AdminOverviewPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ords, prods, media] = await Promise.all([
+      const [ords, prods, media, custs, tks, revs] = await Promise.all([
         canManageOrders ? fetchAllOrdersAdmin() : Promise.resolve([]),
         fetchAllProductsAdmin(),
         fetchMediaAssetsAdmin(),
+        isAdminOrOwner ? fetchCustomersAdmin() : Promise.resolve([]),
+        canManageOrders ? fetchAllSupportTicketsAdmin() : Promise.resolve([]),
+        isAdminOrOwner || canManageCatalogue ? fetchAllReviewsAdmin() : Promise.resolve([]),
       ]);
       setOrders(ords);
       setProducts(prods);
       setAssets(media);
+      setCustomers(custs);
+      setTickets(tks);
+      setReviews(revs);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard metrics.');
     } finally {
       setLoading(false);
     }
-  }, [canManageOrders]);
+  }, [canManageOrders, canManageCatalogue, isAdminOrOwner]);
 
   useEffect(() => {
     loadData();
@@ -73,33 +92,46 @@ export function AdminOverviewPage() {
     ).length;
     const verifiedPaid = filteredOrders.filter((o) => o.paymentStatus === 'verified');
     const verifiedRevenue = verifiedPaid.reduce((s, o) => s + (Number(o.totalInr) || 0), 0);
-    const grossOrderValue = filteredOrders
-      .filter((o) => o.orderStatus !== 'cancelled')
+    const pendingOrderValue = filteredOrders
+      .filter((o) => o.paymentStatus !== 'verified' && o.orderStatus !== 'cancelled')
       .reduce((s, o) => s + (Number(o.totalInr) || 0), 0);
     const preparing = filteredOrders.filter((o) => o.orderStatus === 'preparing' || o.orderStatus === 'accepted').length;
     const shipped = filteredOrders.filter((o) => o.orderStatus === 'shipped' || o.orderStatus === 'out_for_delivery').length;
     const delivered = filteredOrders.filter((o) => o.orderStatus === 'delivered').length;
     const cancelled = filteredOrders.filter((o) => o.orderStatus === 'cancelled').length;
-    const lowStock = products.filter((p) => p.isPublished && p.stockStatus !== 'in_stock').length;
+    const publishedCount = products.filter((p) => p.isPublished).length;
+    const draftCount = products.length - publishedCount;
+    const outOfStock = products.filter((p) => p.stockStatus === 'out_of_stock' || p.stockQuantity <= 0).length;
+    const lowStock = products.filter(
+      (p) => p.isPublished && p.stockStatus !== 'in_stock' && p.stockQuantity > 0
+    ).length;
     const usedBytes = assets.reduce((s, a) => s + (Number(a.fileSizeBytes) || 0), 0);
-    const quotaBytes = settings.storageQuotaBytes || 5 * 1024 * 1024 * 1024;
-    const storagePct = Math.min(100, (usedBytes / quotaBytes) * 100);
+    const openTickets = tickets.filter((t) => t.status === 'open' || t.status === 'in_progress').length;
+    const visibleReviews = reviews.filter((r) => r.status === 'visible');
+    const avgRating =
+      visibleReviews.length > 0
+        ? visibleReviews.reduce((s, r) => s + (Number(r.rating) || 0), 0) / visibleReviews.length
+        : null;
     return {
       ordersToday,
       awaitingReview,
       verifiedCount: verifiedPaid.length,
       verifiedRevenue,
-      grossOrderValue,
+      pendingOrderValue,
       preparing,
       shipped,
       delivered,
       cancelled,
+      publishedCount,
+      draftCount,
+      outOfStock,
       lowStock,
       usedBytes,
-      quotaBytes,
-      storagePct,
+      openTickets,
+      avgRating,
+      reviewCount: visibleReviews.length,
     };
-  }, [orders, filteredOrders, products, assets, settings.storageQuotaBytes]);
+  }, [orders, filteredOrders, products, assets, tickets, reviews]);
 
   const handleSeed = async () => {
     setSeeding(true);
@@ -158,23 +190,6 @@ export function AdminOverviewPage() {
           </button>
         </div>
       </div>
-
-      {/* Storage warning */}
-      {metrics.storagePct >= 80 && (
-        <div className="flex items-start gap-3 border border-amber-400/50 bg-amber-400/12 p-4 text-[13px] text-amber-200">
-          <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-          <div>
-            <p className="m-0 font-semibold">
-              Storage Usage Warning ({metrics.storagePct.toFixed(1)}%)
-            </p>
-            <p className="m-0 mt-0.5">
-              {metrics.storagePct >= 100
-                ? 'Storage quota reached. New uploads are blocked until unused files are deleted.'
-                : 'Review unused media files in Admin > Storage before approaching 100%.'}
-            </p>
-          </div>
-        </div>
-      )}
 
       {/* Setup Checklist */}
       {(!settings.upiId || !settings.qrImageUrl || products.length === 0) && (
@@ -238,38 +253,78 @@ export function AdminOverviewPage() {
               {formatInr(metrics.verifiedRevenue)}
             </p>
             <p className="m-0 mt-1 text-[11.5px] text-[#a69e90]">
-              Gross order value (incl. pending): {formatInr(metrics.grossOrderValue)}
+              Unverified / pending value: {formatInr(metrics.pendingOrderValue)}
             </p>
           </div>
           <StatCard label="Orders Today" value={metrics.ordersToday} sub={`${filteredOrders.length} in selected range`} />
           <StatCard label="Awaiting Payment Review" value={metrics.awaitingReview} sub="Not counted in revenue" />
           <StatCard label="Verified Paid Orders" value={metrics.verifiedCount} sub="Manually verified" />
-          <StatCard label="Preparing / Accepted" value={metrics.preparing} />
-          <StatCard label="Shipped / Out for Delivery" value={metrics.shipped} />
-          <StatCard label="Delivered" value={metrics.delivered} sub={`Cancelled: ${metrics.cancelled}`} />
+          <StatCard label="Preparing / Accepted" value={metrics.preparing} sub={`Delivered: ${metrics.delivered}`} />
+          <StatCard label="Shipped / Out for Delivery" value={metrics.shipped} sub={`Cancelled: ${metrics.cancelled}`} />
           <StatCard
-            label="Products / Low Stock"
-            value={`${products.length} / ${metrics.lowStock}`}
-            sub={`Published: ${products.filter((p) => p.isPublished).length}`}
+            label="Products (Published / Drafts)"
+            value={`${metrics.publishedCount} / ${metrics.draftCount}`}
+            sub={`Out of stock: ${metrics.outOfStock} · Low: ${metrics.lowStock}`}
+          />
+          <StatCard
+            label="Customers"
+            value={isAdminOrOwner ? customers.length : '—'}
+            sub={isAdminOrOwner ? 'Registered profiles' : 'Admin/Owner only'}
+          />
+          <StatCard
+            label="Open Support Queries"
+            value={canManageOrders ? metrics.openTickets : '—'}
+            sub={canManageOrders ? `${tickets.length} total tickets` : 'Order staff only'}
+          />
+          <StatCard
+            label="Average Product Rating"
+            value={metrics.avgRating !== null ? `${metrics.avgRating.toFixed(1)} / 5` : '—'}
+            sub={
+              metrics.reviewCount > 0
+                ? `${metrics.reviewCount} visible review${metrics.reviewCount === 1 ? '' : 's'}`
+                : 'No visible reviews yet'
+            }
           />
           <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5 sm:col-span-2">
-            <div className="flex items-center justify-between">
-              <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">Storage Used (Uploaded Media)</p>
-              <span className="text-[12px] text-[#d8c39a] tabular-nums">{metrics.storagePct.toFixed(1)}%</span>
+            <div className="flex items-center justify-between gap-2">
+              <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">
+                Actual Uploaded Media
+              </p>
+              <Link
+                to="/admin/storage"
+                className="text-[11px] uppercase tracking-[0.12em] text-[#d8c39a] hover:underline"
+              >
+                Manage Storage →
+              </Link>
             </div>
-            <p className="m-0 mt-2 text-[18px] font-semibold text-[#f3ede2] tabular-nums">
-              {formatBytes(metrics.usedBytes)} / {formatBytes(metrics.quotaBytes)}
+            <p className="m-0 mt-2 text-[24px] font-display text-[#f3ede2] tabular-nums">
+              {formatBytes(metrics.usedBytes)}
             </p>
-            <div className="mt-3 h-2 w-full bg-[#1a1a20]">
-              <div className="h-full bg-[#d8c39a]" style={{ width: `${metrics.storagePct}%` }} />
-            </div>
+            <p className="m-0 mt-1 text-[11.5px] text-[#7f786b]">
+              {assets.length} tracked file{assets.length === 1 ? '' : 's'}. Provider total quota is unavailable via the client SDK.
+            </p>
           </div>
-          <div className="flex flex-col justify-between border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5 sm:col-span-2">
+          <div className="flex flex-col justify-between border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5 sm:col-span-2 xl:col-span-4">
             <div className="flex items-center gap-2 text-[12px] text-[#d8c39a]">
               <Database size={15} />
-              <span className="uppercase tracking-[0.14em]">Quick Exports &amp; Actions</span>
+              <span className="uppercase tracking-[0.14em]">Quick Exports &amp; Shortcuts</span>
             </div>
             <div className="mt-4 flex flex-wrap gap-2.5">
+              <Link to="/admin/products/new" className="btn-champagne inline-flex h-10 items-center px-5 text-[11px] font-semibold uppercase tracking-[0.1em]">
+                + New Product
+              </Link>
+              <Link to="/admin/inventory" className="btn-outline-luxury inline-flex h-10 items-center px-4 text-[11px] uppercase tracking-[0.1em]">
+                Inventory
+              </Link>
+              <Link to="/admin/coupons" className="btn-outline-luxury inline-flex h-10 items-center px-4 text-[11px] uppercase tracking-[0.1em]">
+                Coupons
+              </Link>
+              <Link to="/admin/announcements" className="btn-outline-luxury inline-flex h-10 items-center px-4 text-[11px] uppercase tracking-[0.1em]">
+                Announcements
+              </Link>
+              <Link to="/admin/support" className="btn-outline-luxury inline-flex h-10 items-center px-4 text-[11px] uppercase tracking-[0.1em]">
+                Support Inbox
+              </Link>
               <button
                 type="button"
                 onClick={handleExportAll}
@@ -289,9 +344,6 @@ export function AdminOverviewPage() {
                   <span>{seeding ? 'Importing...' : 'Sync Draft Lookbook (18)'}</span>
                 </button>
               )}
-              <Link to="/admin/products/new" className="btn-champagne inline-flex h-10 items-center px-5 text-[11px] font-semibold uppercase tracking-[0.1em]">
-                + New Product
-              </Link>
             </div>
           </div>
         </div>

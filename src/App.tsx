@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AboutSection } from './components/AboutSection';
 import { AccessoriesSection } from './components/AccessoriesSection';
 import { AppInstallSection } from './components/AppInstallSection';
@@ -25,15 +25,19 @@ import { TypographicStory } from './components/TypographicStory';
 import { VisitSection } from './components/VisitSection';
 import { StoreProvider, useStore } from './context/StoreContext';
 import type { DiscoveryCategory, RunwayPiece } from './data/brand';
+import { fetchActiveAnnouncements } from './lib/firestoreService';
 import { AccountPage } from './pages/AccountPage';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
+import { AdminCustomersPage, AdminInventoryPage } from './pages/admin/AdminInventoryCustomers';
 import { AdminLayout } from './pages/admin/AdminLayout';
+import { AdminAnnouncementsPage, AdminCouponsPage } from './pages/admin/AdminMarketingPages';
 import { AdminOrdersPage } from './pages/admin/AdminOrdersPage';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
 import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
 import { AdminProductEditorPage } from './pages/admin/AdminProductEditorPage';
 import { AdminProductsPage } from './pages/admin/AdminProductsPage';
 import { AdminStoragePage } from './pages/admin/AdminStoragePage';
+import { AdminReviewsPage, AdminSupportInboxPage } from './pages/admin/AdminSupportReviews';
 import {
   AdminAuditLogsPage,
   AdminSettingsPage,
@@ -42,12 +46,14 @@ import {
 import { CartPage } from './pages/CartPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { CollectionsPage } from './pages/CollectionsPage';
+import { HelpPage } from './pages/HelpPage';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 import { OrderDetailCustomerPage } from './pages/OrderDetailCustomerPage';
 import { PolicyPage } from './pages/PolicyPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { WishlistPage } from './pages/WishlistPage';
+import type { AnnouncementRecord } from './types/commerce';
 
 function ScrollToTopAndHash() {
   const { pathname, hash } = useLocation();
@@ -66,19 +72,62 @@ function ScrollToTopAndHash() {
 
 function AnnouncementBar() {
   const { settings } = useStore();
-  if (!settings.maintenanceMode && !settings.announcement) return null;
+  const [banner, setBanner] = useState<AnnouncementRecord | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchActiveAnnouncements()
+      .then((list) => {
+        if (!active) return;
+        const top = list.find((a) => a.location === 'top_banner') || null;
+        setBanner(top);
+      })
+      .catch(() => {
+        // Non-critical announcement fetch failure silently falls back to store settings
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (settings.maintenanceMode) {
+    return (
+      <div
+        role="status"
+        className="border-b border-amber-400/40 bg-amber-500/15 px-4 py-2 text-center text-[12px] tracking-[0.04em] text-amber-200"
+      >
+        Store maintenance notice: browsing remains available while updates are in progress.
+      </div>
+    );
+  }
+
+  const text = banner
+    ? [banner.title, banner.description].filter(Boolean).join(' — ')
+    : settings.announcement;
+
+  if (!text) return null;
+
+  const isSafeRelativeOrHttps =
+    banner?.linkUrl && (banner.linkUrl.startsWith('/') || banner.linkUrl.startsWith('https://'));
+
   return (
     <div
       role="status"
-      className={`border-b px-4 py-2 text-center text-[12px] tracking-[0.04em] ${
-        settings.maintenanceMode
-          ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-          : 'border-[rgba(216,195,154,0.28)] bg-[#141418] text-[#d8c39a]'
-      }`}
+      className="border-b border-[rgba(216,195,154,0.28)] bg-[#141418] px-4 py-2 text-center text-[12px] tracking-[0.04em] text-[#d8c39a]"
     >
-      {settings.maintenanceMode
-        ? 'Store maintenance notice: browsing remains available while updates are in progress.'
-        : settings.announcement}
+      {isSafeRelativeOrHttps && banner?.linkUrl ? (
+        banner.linkUrl.startsWith('/') ? (
+          <Link to={banner.linkUrl} className="hover:underline">
+            {text}
+          </Link>
+        ) : (
+          <a href={banner.linkUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">
+            {text}
+          </a>
+        )
+      ) : (
+        text
+      )}
     </div>
   );
 }
@@ -169,6 +218,10 @@ function AppShell() {
                 path="/products/:productSlug"
                 element={<ProductDetailPage onOpenSizeGuide={openSizeGuide} />}
               />
+              <Route
+                path="/product/:productSlug"
+                element={<ProductDetailPage onOpenSizeGuide={openSizeGuide} />}
+              />
               <Route path="/cart" element={<CartPage />} />
               <Route path="/checkout" element={<CheckoutPage />} />
               <Route
@@ -177,6 +230,7 @@ function AppShell() {
               />
               <Route path="/track-order" element={<TrackOrderPage />} />
               <Route path="/wishlist" element={<WishlistPage />} />
+              <Route path="/help" element={<HelpPage />} />
 
               {/* Customer Account Routes */}
               <Route path="/account" element={<AccountPage />} />
@@ -259,10 +313,58 @@ function AppShell() {
                 }
               />
               <Route
+                path="/admin/inventory"
+                element={
+                  <AdminLayout>
+                    <AdminInventoryPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/customers"
+                element={
+                  <AdminLayout>
+                    <AdminCustomersPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/coupons"
+                element={
+                  <AdminLayout>
+                    <AdminCouponsPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/announcements"
+                element={
+                  <AdminLayout>
+                    <AdminAnnouncementsPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
                 path="/admin/storage"
                 element={
                   <AdminLayout>
                     <AdminStoragePage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/support"
+                element={
+                  <AdminLayout>
+                    <AdminSupportInboxPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/reviews"
+                element={
+                  <AdminLayout>
+                    <AdminReviewsPage />
                   </AdminLayout>
                 }
               />

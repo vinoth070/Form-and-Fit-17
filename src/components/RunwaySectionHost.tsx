@@ -49,10 +49,22 @@ export function RunwaySectionHost({
       // Fallback gradient background inside .rw__left remains visible if WebGL unavailable
     }
 
+    let resizeRaf = 0;
+    let lastW = mount.clientWidth;
+    let lastH = mount.clientHeight;
     const ro = new ResizeObserver(() => {
-      if (ctrl && mount) {
-        ctrl.resize(mount.clientWidth, mount.clientHeight);
-      }
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!ctrl || !mount) return;
+        const w = mount.clientWidth;
+        const h = mount.clientHeight;
+        if (w > 0 && h > 0 && (w !== lastW || h !== lastH)) {
+          lastW = w;
+          lastH = h;
+          ctrl.resize(w, h);
+        }
+      });
     });
     ro.observe(mount);
 
@@ -89,6 +101,7 @@ export function RunwaySectionHost({
       runway.removeEventListener('rw-angle', onAngle);
       runway.removeEventListener('rw-parallax', onParallax);
       runway.removeEventListener('rw-piece-select', onPiece);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       ro.disconnect();
       io.disconnect();
       ctrl?.dispose();

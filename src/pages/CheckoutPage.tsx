@@ -1,8 +1,8 @@
-import { CheckCircle2, MessageCircle, QrCode, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, MessageCircle, QrCode, ShieldAlert, Tag } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
-import { createOrderTransactional, fetchAddresses } from '../lib/firestoreService';
+import { createOrderTransactional, fetchAddresses, validateCouponForSubtotal } from '../lib/firestoreService';
 import {
   formatInr,
   generateId,
@@ -23,6 +23,10 @@ export function CheckoutPage() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi_qr');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountInr: number; message: string } | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [checkingCoupon, setCheckingCoupon] = useState(false);
 
   const [form, setForm] = useState({
     fullName: '',
@@ -107,10 +111,27 @@ export function CheckoutPage() {
   );
 
   const subtotal = enriched.reduce((sum, i) => sum + i.lineTotal, 0);
+  const discount = appliedCoupon ? Math.min(subtotal, appliedCoupon.discountInr) : 0;
   const qualifiesFree =
     (settings.freeShippingAboveInr || 0) > 0 && subtotal >= (settings.freeShippingAboveInr || 0);
   const shippingFee = enriched.length > 0 && !qualifiesFree ? settings.shippingFeeInr || 0 : 0;
-  const total = subtotal + shippingFee;
+  const total = Math.max(0, subtotal + shippingFee - discount);
+
+  const handleApplyCoupon = async () => {
+    setCouponError(null);
+    setCheckingCoupon(true);
+    try {
+      const res = await validateCouponForSubtotal(couponInput, subtotal);
+      if (res.valid && res.coupon) {
+        setAppliedCoupon({ code: res.coupon.code, discountInr: res.discountInr, message: res.message });
+      } else {
+        setAppliedCoupon(null);
+        setCouponError(res.message);
+      }
+    } finally {
+      setCheckingCoupon(false);
+    }
+  };
 
   if (!user) {
     return (
@@ -182,6 +203,7 @@ export function CheckoutPage() {
         },
         paymentMethod,
         customerNote: form.customerNote,
+        couponCode: appliedCoupon?.code,
       });
       clearLocalCart();
       navigate(`/order-confirmation/${order.publicOrderNumber}`);
@@ -380,11 +402,57 @@ export function CheckoutPage() {
                 </li>
               ))}
             </ul>
+            {/* Coupon Code */}
+            <div className="mt-4 border-b border-[rgba(243,237,226,0.1)] pb-4">
+              <label className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#d8c39a]">
+                <Tag size={12} />
+                <span>Coupon Code</span>
+              </label>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  placeholder="Enter code"
+                  className="h-9 flex-1 border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[12.5px] uppercase text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+                />
+                <button
+                  type="button"
+                  disabled={checkingCoupon || !couponInput.trim()}
+                  onClick={handleApplyCoupon}
+                  className="btn-outline-luxury h-9 cursor-pointer px-3.5 text-[10.5px] font-semibold uppercase tracking-[0.1em] disabled:opacity-40"
+                >
+                  {checkingCoupon ? '...' : 'Apply'}
+                </button>
+              </div>
+              {appliedCoupon && (
+                <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px] text-emerald-300">
+                  <span>{appliedCoupon.message}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedCoupon(null);
+                      setCouponInput('');
+                    }}
+                    className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-[#a69e90] underline"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+              {couponError && <p className="m-0 mt-2 text-[11.5px] text-rose-300">{couponError}</p>}
+            </div>
+
             <dl className="mt-4 space-y-2 border-b border-[rgba(243,237,226,0.1)] pb-4 text-[13px] tabular-nums">
               <div className="flex justify-between">
                 <dt className="text-[#a69e90]">Subtotal</dt>
                 <dd className="m-0 text-[#f3ede2]">{formatInr(subtotal)}</dd>
               </div>
+              {discount > 0 && (
+                <div className="flex justify-between text-emerald-300">
+                  <dt>Discount ({appliedCoupon?.code})</dt>
+                  <dd className="m-0">− {formatInr(discount)}</dd>
+                </div>
+              )}
               <div className="flex justify-between">
                 <dt className="text-[#a69e90]">Shipping</dt>
                 <dd className="m-0 text-[#f3ede2]">{shippingFee === 0 ? 'Free / Store Confirmed' : formatInr(shippingFee)}</dd>

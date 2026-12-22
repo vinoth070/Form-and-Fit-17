@@ -223,7 +223,7 @@ service cloud.firestore {
 
     function isValidOrder(data) {
       return data.keys().hasAll(['publicOrderNumber', 'idempotencyKey', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'shippingAddress', 'items', 'subtotalInr', 'shippingFeeInr', 'discountInr', 'totalInr', 'currency', 'paymentMethod', 'paymentStatus', 'orderStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['publicOrderNumber', 'idempotencyKey', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'shippingAddress', 'items', 'subtotalInr', 'shippingFeeInr', 'discountInr', 'totalInr', 'currency', 'paymentMethod', 'paymentStatus', 'orderStatus', 'customerNote', 'estimatedDeliveryText', 'trackingCarrier', 'trackingNumber', 'adminNote', 'rejectionReason', 'cancelReason', 'latestUtr', 'hasDuplicateUtr', 'hasAmountMismatch', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['publicOrderNumber', 'idempotencyKey', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'shippingAddress', 'items', 'subtotalInr', 'shippingFeeInr', 'discountInr', 'couponCode', 'totalInr', 'currency', 'paymentMethod', 'paymentStatus', 'orderStatus', 'customerNote', 'estimatedDeliveryText', 'trackingCarrier', 'trackingNumber', 'adminNote', 'rejectionReason', 'cancelReason', 'latestUtr', 'hasDuplicateUtr', 'hasAmountMismatch', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt']) &&
         isStr(data.publicOrderNumber, 6, 32) &&
         isStr(data.idempotencyKey, 8, 128) &&
         isStr(data.customerId, 1, 128) &&
@@ -313,7 +313,7 @@ service cloud.firestore {
         isStr(data.bucket, 1, 120) &&
         isStr(data.storagePath, 1, 400) &&
         isStr(data.publicUrl, 1, 1000) &&
-        data.ownerType in ['product', 'qr', 'category', 'seed'] &&
+        data.ownerType in ['product', 'qr', 'category', 'banner', 'seed', 'other'] &&
         isOptStr(data, 'ownerId', 128) &&
         isStr(data.fileName, 1, 200) &&
         isNonNegNum(data.fileSizeBytes) &&
@@ -589,6 +589,84 @@ service cloud.firestore {
       allow create: if isValidId(logId) && isAnyStaff() && isValidAuditLog(incoming()) &&
         incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Coupons (Customers may look up a single active code; never list all codes publicly)
+    match /coupons/{codeId} {
+      allow get: if isValidId(codeId) && (existing().isActive == true || isAdminOrOwner() || canManageOrders());
+      allow list: if isAdminOrOwner() || canManageOrders();
+      allow create, update: if isValidId(codeId) && isAdminOrOwner() &&
+        incoming().keys().hasAll(['code', 'discountType', 'discountValue', 'minOrderInr', 'usedCount', 'isActive', 'updatedAt']) &&
+        isStr(incoming().code, 2, 40) &&
+        incoming().discountType in ['percentage', 'fixed'] &&
+        isNonNegNum(incoming().discountValue) &&
+        isNonNegNum(incoming().minOrderInr) &&
+        incoming().isActive is bool &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(codeId) && isAdminOrOwner();
+    }
+
+    // Storefront Announcements
+    match /announcements/{annId} {
+      allow get: if isValidId(annId) && (existing().isActive == true || canManageCatalogue() || isAdminOrOwner());
+      allow list: if existing().isActive == true || canManageCatalogue() || isAdminOrOwner();
+      allow create, update: if isValidId(annId) && (canManageCatalogue() || isAdminOrOwner()) &&
+        incoming().keys().hasAll(['title', 'description', 'location', 'priority', 'isActive', 'updatedAt']) &&
+        isStr(incoming().title, 2, 160) &&
+        isStr(incoming().description, 2, 800) &&
+        incoming().location in ['top_banner', 'storefront'] &&
+        incoming().isActive is bool &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(annId) && (canManageCatalogue() || isAdminOrOwner());
+    }
+
+    // Customer Support Tickets (Private — never exposed to other customers)
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() && (
+        existing().customerId == request.auth.uid || canManageOrders() || isAdminOrOwner()
+      );
+      allow list: if isSignedIn() && (
+        existing().customerId == request.auth.uid || canManageOrders() || isAdminOrOwner()
+      );
+      allow create: if isValidId(ticketId) &&
+        incoming().keys().hasAll(['customerName', 'email', 'phone', 'category', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        isStr(incoming().customerName, 2, 120) &&
+        isStr(incoming().email, 3, 160) &&
+        isStr(incoming().phone, 10, 20) &&
+        incoming().category in ['order', 'payment', 'delivery', 'product', 'return', 'website', 'other'] &&
+        isStr(incoming().subject, 3, 160) &&
+        isStr(incoming().message, 5, 2500) &&
+        incoming().status == 'open' &&
+        (!('adminReply' in incoming()) || incoming().adminReply == '') &&
+        (!('customerId' in incoming()) || incoming().customerId == null || (isSignedIn() && incoming().customerId == request.auth.uid)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId) && (canManageOrders() || isAdminOrOwner()) &&
+        incoming().status in ['open', 'in_progress', 'resolved', 'closed'] &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'internalNote', 'repliedBy', 'repliedAt', 'updatedAt']);
+      allow delete: if isValidId(ticketId) && isAdminOrOwner();
+    }
+
+    // Product Ratings & Reviews (Public read when visible; deterministic ID prevents duplicate reviews per user/product)
+    match /productReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (existing().status == 'visible' || isAnyStaff());
+      allow list: if existing().status == 'visible' || isAnyStaff();
+      allow create: if isValidId(reviewId) && isSignedIn() &&
+        incoming().keys().hasAll(['productId', 'productSlug', 'productName', 'customerId', 'customerName', 'rating', 'comment', 'verifiedPurchase', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().customerId == request.auth.uid &&
+        incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5 &&
+        isStr(incoming().customerName, 2, 120) &&
+        isStr(incoming().comment, 5, 1500) &&
+        isOptStr(incoming(), 'title', 140) &&
+        incoming().status == 'visible' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reviewId) && (canManageCatalogue() || isAdminOrOwner()) &&
+        incoming().status in ['visible', 'hidden', 'flagged'] &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidId(reviewId) && isAdminOrOwner();
     }
 
     // Startup connection check path

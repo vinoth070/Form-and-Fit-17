@@ -75,7 +75,10 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
   private autoTimer = 0;
 
   private rafId = 0;
+  private roMeasureRaf = 0;
   private lastFrame = 0;
+  private lastFrameH = 0;
+  private lastModelH = 0;
   private resizeTimer = 0;
   private closeTimer = 0;
   private wheelLock = 0;
@@ -186,7 +189,13 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
     );
     this.ioVis.observe(this);
 
-    this.roStage = new ResizeObserver(() => this.measure());
+    this.roStage = new ResizeObserver(() => {
+      if (this.roMeasureRaf) return;
+      this.roMeasureRaf = requestAnimationFrame(() => {
+        this.roMeasureRaf = 0;
+        if (this.isConnected) this.measure();
+      });
+    });
     this.roStage.observe(this.stage);
 
     this.bindEvents();
@@ -207,6 +216,10 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
     window.clearTimeout(this.resizeTimer);
     window.clearTimeout(this.closeTimer);
     cancelAnimationFrame(this.cursorRaf);
+    if (this.roMeasureRaf) {
+      cancelAnimationFrame(this.roMeasureRaf);
+      this.roMeasureRaf = 0;
+    }
     this.ioVis?.disconnect();
     this.ioRev?.disconnect();
     this.roStage?.disconnect();
@@ -350,6 +363,7 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
     this.mode = isPhone ? 'classic' : 'ring';
 
     // Frame height calculation
+    let frameH = this.lastFrameH;
     if (!isPhone) {
       const headers = Array.from(
         document.querySelectorAll<HTMLElement>(
@@ -357,8 +371,7 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
         )
       ).filter((el) => !el.contains(this) && el.offsetParent !== null);
       const headerH = headers.reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
-      const frameH = Math.max(380, Math.round(window.innerHeight - headerH));
-      this.style.setProperty('--rw-frame-h', `${frameH}px`);
+      frameH = Math.max(380, Math.round(window.innerHeight - headerH));
     } else {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
@@ -367,7 +380,10 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
         this.lastVh = vh;
       }
       const pct = clamp(Number(this.dataset.mheightVh) || 109, 50, 120);
-      const frameH = Math.round((this.lastVh * pct) / 100);
+      frameH = Math.round((this.lastVh * pct) / 100);
+    }
+    if (frameH !== this.lastFrameH) {
+      this.lastFrameH = frameH;
       this.style.setProperty('--rw-frame-h', `${frameH}px`);
     }
 
@@ -392,7 +408,10 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
       this.style.setProperty('--rw-ax', '30%');
     }
 
-    this.stage.style.setProperty('--rw-model-h', `${this.modelH}px`);
+    if (this.modelH !== this.lastModelH) {
+      this.lastModelH = this.modelH;
+      this.stage.style.setProperty('--rw-model-h', `${this.modelH}px`);
+    }
     this.bodies.forEach((b) => {
       b.w = b.el.offsetWidth || this.modelH * 0.5625;
     });

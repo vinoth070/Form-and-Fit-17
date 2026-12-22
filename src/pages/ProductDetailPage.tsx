@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { WhatsAppGlyph } from '../components/Header';
 import { ProductCard } from '../components/ProductCard';
+import { ProductReviewsSection } from '../components/ProductReviewsSection';
 import { useStore } from '../context/StoreContext';
 import { fetchProductBySlug } from '../lib/firestoreService';
 import { buildWhatsAppLink, formatInr } from '../lib/format';
@@ -542,6 +543,9 @@ export function ProductDetailPage({
             </div>
           </div>
         </div>
+
+        {/* Ratings & Reviews */}
+        <ProductReviewsSection product={product} />
 
         {/* Related Products */}
         {related.length > 0 && (
