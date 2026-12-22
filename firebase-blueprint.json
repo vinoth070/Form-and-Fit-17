@@ -1,0 +1,386 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private customer/user profile isolated to the account owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "photoUrl": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "createdAt", "updatedAt"]
+    },
+    "StaffRole": {
+      "title": "StaffRole",
+      "description": "Authoritative RBAC role assignment managed exclusively by owner or verified invitation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["owner", "admin", "catalogue_manager", "order_manager"] },
+        "isActive": { "type": "boolean" },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "AdminInvitation": {
+      "title": "AdminInvitation",
+      "description": "Owner-issued pending invitation assigning a specific staff role to an email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "catalogue_manager", "order_manager"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "status", "invitedBy", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "CustomerAddress": {
+      "title": "CustomerAddress",
+      "description": "Saved delivery address belonging strictly to a single customer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 10, "maxLength": 16 },
+        "addressLine1": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "addressLine2": { "type": "string", "maxLength": 200 },
+        "landmark": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "postalCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[1-9][0-9]{5}$" },
+        "deliveryInstructions": { "type": "string", "maxLength": 300 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "recipientName", "phone", "addressLine1", "city", "district", "state", "postalCode", "isDefault", "createdAt", "updatedAt"]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Persistent shopping cart item scoped to a customer subcollection.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 160 },
+        "size": { "type": "string", "maxLength": 24 },
+        "color": { "type": "string", "maxLength": 40 },
+        "quantity": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "slug", "size", "quantity", "updatedAt"]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Saved wishlist product reference for a customer.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "slug", "createdAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Storefront category managed by catalogue staff.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[a-z0-9\\-]+$" },
+        "description": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 800 },
+        "sortOrder": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "sortOrder", "isActive", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Published or draft men's wear product with variants and public media references.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "minLength": 1, "maxLength": 140, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "shortDescription": { "type": "string", "maxLength": 300 },
+        "fullDescription": { "type": "string", "maxLength": 4000 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "categorySlug": { "type": "string", "maxLength": 100 },
+        "categoryName": { "type": "string", "maxLength": 80 },
+        "productType": { "type": "string", "enum": ["shirt", "trouser", "jeans", "combo", "ethnic", "accessory", "footwear", "outerwear"] },
+        "styleTags": { "type": "array" },
+        "fabric": { "type": "string", "maxLength": 120 },
+        "fit": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 80 },
+        "colors": { "type": "array" },
+        "careInstructions": { "type": "string", "maxLength": 600 },
+        "priceInr": { "type": "number" },
+        "compareAtPriceInr": { "type": "number" },
+        "sku": { "type": "string", "maxLength": 64 },
+        "variants": { "type": "array" },
+        "stockQuantity": { "type": "number" },
+        "stockStatus": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
+        "images": { "type": "array" },
+        "primaryImageUrl": { "type": "string", "maxLength": 1000 },
+        "isPublished": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "isNewArrival": { "type": "boolean" },
+        "isTrending": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "isSeedDraft": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "name", "categoryId", "categorySlug", "categoryName", "productType", "priceInr", "stockQuantity", "stockStatus", "isPublished", "isFeatured", "isNewArrival", "isTrending", "isArchived", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SlugRedirect": {
+      "title": "SlugRedirect",
+      "description": "Permanent redirect alias preserving old shared product URLs after slug edits.",
+      "type": "object",
+      "properties": {
+        "oldSlug": { "type": "string", "maxLength": 140 },
+        "newSlug": { "type": "string", "maxLength": 140 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["oldSlug", "newSlug", "productId", "updatedAt"]
+    },
+    "SizeGuide": {
+      "title": "SizeGuide",
+      "description": "Editable garment measurement chart by product type.",
+      "type": "object",
+      "properties": {
+        "productType": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "enum": ["in", "cm"] },
+        "columns": { "type": "array" },
+        "rows": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productType", "title", "unit", "columns", "rows", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order with immutable product snapshots and separated payment/order statuses.",
+      "type": "object",
+      "properties": {
+        "publicOrderNumber": { "type": "string", "maxLength": 32 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 20 },
+        "shippingAddress": { "type": "object" },
+        "items": { "type": "array" },
+        "subtotalInr": { "type": "number" },
+        "shippingFeeInr": { "type": "number" },
+        "discountInr": { "type": "number" },
+        "totalInr": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "paymentMethod": { "type": "string", "enum": ["whatsapp", "upi_qr"] },
+        "paymentStatus": { "type": "string", "enum": ["not_started", "instructions_shown", "reference_submitted", "under_review", "verified", "rejected", "refund_pending", "refunded"] },
+        "orderStatus": { "type": "string", "enum": ["placed", "accepted", "preparing", "shipped", "out_for_delivery", "delivered", "cancelled"] },
+        "customerNote": { "type": "string", "maxLength": 500 },
+        "estimatedDeliveryText": { "type": "string", "maxLength": 160 },
+        "trackingCarrier": { "type": "string", "maxLength": 80 },
+        "trackingNumber": { "type": "string", "maxLength": 80 },
+        "adminNote": { "type": "string", "maxLength": 1000 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "cancelReason": { "type": "string", "maxLength": 400 },
+        "latestUtr": { "type": "string", "maxLength": 64 },
+        "hasDuplicateUtr": { "type": "boolean" },
+        "hasAmountMismatch": { "type": "boolean" },
+        "verifiedBy": { "type": "string", "maxLength": 160 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publicOrderNumber", "idempotencyKey", "customerId", "customerName", "customerEmail", "customerPhone", "shippingAddress", "items", "subtotalInr", "shippingFeeInr", "discountInr", "totalInr", "currency", "paymentMethod", "paymentStatus", "orderStatus", "createdAt", "updatedAt"]
+    },
+    "OrderTimelineEvent": {
+      "title": "OrderTimelineEvent",
+      "description": "Immutable status transition event in an order's timeline.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "oldStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 400 },
+        "visibleToCustomer": { "type": "boolean" },
+        "changedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "oldStatus", "newStatus", "message", "visibleToCustomer", "changedBy", "createdAt"]
+    },
+    "PaymentSubmission": {
+      "title": "PaymentSubmission",
+      "description": "Customer-submitted manual UPI UTR reference awaiting human merchant verification.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "publicOrderNumber": { "type": "string", "maxLength": 32 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "method": { "type": "string", "enum": ["upi_qr", "whatsapp"] },
+        "expectedAmountInr": { "type": "number" },
+        "submittedAmountInr": { "type": "number" },
+        "utrReference": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "payerName": { "type": "string", "maxLength": 120 },
+        "isDuplicateUtr": { "type": "boolean" },
+        "amountMismatch": { "type": "boolean" },
+        "verificationStatus": { "type": "string", "enum": ["submitted", "under_review", "verified", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 160 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "publicOrderNumber", "customerId", "method", "expectedAmountInr", "submittedAmountInr", "utrReference", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Editable storefront configuration including WhatsApp number, UPI QR details, policies, and hours.",
+      "type": "object",
+      "properties": {
+        "whatsappNumber": { "type": "string", "maxLength": 20 },
+        "phoneDisplay": { "type": "string", "maxLength": 30 },
+        "upiId": { "type": "string", "maxLength": 120 },
+        "payeeName": { "type": "string", "maxLength": 120 },
+        "qrImageUrl": { "type": "string", "maxLength": 1000 },
+        "qrStoragePath": { "type": "string", "maxLength": 400 },
+        "upiInstructions": { "type": "string", "maxLength": 1000 },
+        "shippingFeeInr": { "type": "number" },
+        "freeShippingAboveInr": { "type": "number" },
+        "deliveryPolicy": { "type": "string", "maxLength": 2000 },
+        "returnPolicy": { "type": "string", "maxLength": 2500 },
+        "privacyPolicy": { "type": "string", "maxLength": 4000 },
+        "termsPolicy": { "type": "string", "maxLength": 4000 },
+        "announcement": { "type": "string", "maxLength": 300 },
+        "maintenanceMode": { "type": "boolean" },
+        "hoursLabel": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "instagramUrl": { "type": "string", "maxLength": 400 },
+        "whatsappGroupUrl": { "type": "string", "maxLength": 400 },
+        "mapsUrl": { "type": "string", "maxLength": 400 },
+        "storageQuotaBytes": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["whatsappNumber", "shippingFeeInr", "maintenanceMode", "storageQuotaBytes", "updatedAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Registry entry for uploaded storage files to monitor actual quota usage and safe deletion.",
+      "type": "object",
+      "properties": {
+        "bucket": { "type": "string", "maxLength": 120 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "publicUrl": { "type": "string", "maxLength": 1000 },
+        "ownerType": { "type": "string", "enum": ["product", "qr", "category", "seed"] },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bucket", "storagePath", "publicUrl", "ownerType", "fileName", "fileSizeBytes", "mimeType", "uploadedBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable log of privileged admin and staff actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "action", "entityType", "entityId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolated to owner and admin/owner staff."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/CustomerAddress" },
+      "description": "Saved customer delivery addresses."
+    },
+    "/users/{userId}/cart/{itemId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Persistent shopping cart entries per user."
+    },
+    "/users/{userId}/wishlist/{productId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Persistent wishlist entries per user."
+    },
+    "/staffRoles/{userId}": {
+      "schema": { "$ref": "#/entities/StaffRole" },
+      "description": "Authoritative staff RBAC assignments."
+    },
+    "/adminInvitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/AdminInvitation" },
+      "description": "Owner-issued invitations for staff roles."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Public storefront categories."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public published products and admin draft products."
+    },
+    "/slugRedirects/{oldSlug}": {
+      "schema": { "$ref": "#/entities/SlugRedirect" },
+      "description": "Legacy slug redirect mappings for shareable URLs."
+    },
+    "/sizeGuides/{guideId}": {
+      "schema": { "$ref": "#/entities/SizeGuide" },
+      "description": "Editable garment size charts."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders isolated by customerId or order staff."
+    },
+    "/orders/{orderId}/timeline/{eventId}": {
+      "schema": { "$ref": "#/entities/OrderTimelineEvent" },
+      "description": "Order status history events."
+    },
+    "/paymentSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/PaymentSubmission" },
+      "description": "Manual UPI UTR references submitted for merchant verification."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Public storefront configuration (settings/store)."
+    },
+    "/mediaAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Storage asset inventory metadata for monitoring and safe deletion."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin audit log."
+    }
+  }
+}

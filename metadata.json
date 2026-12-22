@@ -1,0 +1,8 @@
+{
+  "name": "Remix FORM \u0026 FIT — Men\u0027s Wear | Try the Look",
+  "description": "FORM \u0026 FIT MEN\u0027S WEAR showcase in Tiruppur. Explore the interactive Try the Look 3D runway, the store collection gallery, styling inspiration, and visit details.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

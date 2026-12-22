@@ -1,0 +1,329 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AboutSection } from './components/AboutSection';
+import { AccessoriesSection } from './components/AccessoriesSection';
+import { AppInstallSection } from './components/AppInstallSection';
+import { CollectionGallery } from './components/CollectionGallery';
+import { ContactSection } from './components/ContactSection';
+import { DesktopCursorAccent } from './components/DesktopCursorAccent';
+import { EditorialShowcaseSection } from './components/EditorialShowcaseSection';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { FashionDiscoverySection } from './components/FashionDiscoverySection';
+import { FeaturedCollections } from './components/FeaturedCollections';
+import { FloatingActions } from './components/FloatingActions';
+import { Footer } from './components/Footer';
+import { Header } from './components/Header';
+import { HorizontalArrivals } from './components/HorizontalArrivals';
+import { hasIntroPlayedThisSession, IntroOverlay } from './components/IntroOverlay';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PieceDetailModal } from './components/PieceDetailModal';
+import { RunwaySectionHost } from './components/RunwaySectionHost';
+import { ScrollProgressBar } from './components/ScrollProgressBar';
+import { SizeFitGuideModal, type SizeGuideTab } from './components/SizeFitGuideModal';
+import { StoreExperienceSection } from './components/StoreExperienceSection';
+import { TypographicStory } from './components/TypographicStory';
+import { VisitSection } from './components/VisitSection';
+import { StoreProvider, useStore } from './context/StoreContext';
+import type { DiscoveryCategory, RunwayPiece } from './data/brand';
+import { AccountPage } from './pages/AccountPage';
+import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
+import { AdminLayout } from './pages/admin/AdminLayout';
+import { AdminOrdersPage } from './pages/admin/AdminOrdersPage';
+import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
+import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
+import { AdminProductEditorPage } from './pages/admin/AdminProductEditorPage';
+import { AdminProductsPage } from './pages/admin/AdminProductsPage';
+import { AdminStoragePage } from './pages/admin/AdminStoragePage';
+import {
+  AdminAuditLogsPage,
+  AdminSettingsPage,
+  AdminTeamPage,
+} from './pages/admin/AdminTeamSettingsAudit';
+import { CartPage } from './pages/CartPage';
+import { CheckoutPage } from './pages/CheckoutPage';
+import { CollectionsPage } from './pages/CollectionsPage';
+import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
+import { OrderDetailCustomerPage } from './pages/OrderDetailCustomerPage';
+import { PolicyPage } from './pages/PolicyPage';
+import { ProductDetailPage } from './pages/ProductDetailPage';
+import { TrackOrderPage } from './pages/TrackOrderPage';
+import { WishlistPage } from './pages/WishlistPage';
+
+function ScrollToTopAndHash() {
+  const { pathname, hash } = useLocation();
+  useEffect(() => {
+    if (hash) {
+      const target = document.getElementById(hash.replace('#', ''));
+      if (target) {
+        setTimeout(() => target.scrollIntoView({ behavior: 'smooth' }), 60);
+        return;
+      }
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [pathname, hash]);
+  return null;
+}
+
+function AnnouncementBar() {
+  const { settings } = useStore();
+  if (!settings.maintenanceMode && !settings.announcement) return null;
+  return (
+    <div
+      role="status"
+      className={`border-b px-4 py-2 text-center text-[12px] tracking-[0.04em] ${
+        settings.maintenanceMode
+          ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+          : 'border-[rgba(216,195,154,0.28)] bg-[#141418] text-[#d8c39a]'
+      }`}
+    >
+      {settings.maintenanceMode
+        ? 'Store maintenance notice: browsing remains available while updates are in progress.'
+        : settings.announcement}
+    </div>
+  );
+}
+
+function AppShell() {
+  const location = useLocation();
+  const isHome = location.pathname === '/';
+
+  // Only show the cinematic intro overlay on the homepage entry
+  const [introDone, setIntroDone] = useState<boolean>(() =>
+    !isHome || hasIntroPlayedThisSession()
+  );
+  const [selectedPiece, setSelectedPiece] = useState<RunwayPiece | null>(null);
+  const [activeCategory, setActiveCategory] = useState<DiscoveryCategory>('ALL LOOKS');
+  const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
+  const [sizeGuideTab, setSizeGuideTab] = useState<SizeGuideTab>('shirts');
+
+  const openSizeGuide = useCallback((tab: SizeGuideTab = 'shirts') => {
+    setSizeGuideTab(tab);
+    setSizeGuideOpen(true);
+  }, []);
+
+  const handleIntroComplete = useCallback(() => {
+    setIntroDone(true);
+  }, []);
+
+  useEffect(() => {
+    if (!introDone && isHome) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [introDone, isHome]);
+
+  return (
+    <div id="home" className="min-h-screen bg-[#080809] text-[#f3ede2]">
+      <ScrollToTopAndHash />
+      {!introDone && isHome && <IntroOverlay onComplete={handleIntroComplete} />}
+
+      <div
+        aria-hidden={!introDone && isHome}
+        inert={!introDone && isHome ? true : undefined}
+        className="transition-opacity duration-500"
+      >
+        <AnnouncementBar />
+        <Header />
+        {introDone && isHome && <ScrollProgressBar />}
+
+        <main>
+          <ErrorBoundary>
+            <Routes>
+              {/* Preserved Original Homepage Showcase + 3D Runway */}
+              <Route
+                path="/"
+                element={
+                  <>
+                    <RunwaySectionHost
+                      onSelectPiece={setSelectedPiece}
+                      onOpenSizeGuide={() => openSizeGuide('shirts')}
+                    />
+                    <TypographicStory />
+                    <FeaturedCollections onSelectCategory={setActiveCategory} />
+                    <FashionDiscoverySection
+                      activeCategory={activeCategory}
+                      onCategoryChange={setActiveCategory}
+                      onOpenSizeGuide={openSizeGuide}
+                    />
+                    <CollectionGallery onOpenSizeGuide={openSizeGuide} />
+                    <HorizontalArrivals />
+                    <EditorialShowcaseSection />
+                    <AccessoriesSection />
+                    <AboutSection />
+                    <StoreExperienceSection />
+                    <VisitSection />
+                    <ContactSection />
+                    <AppInstallSection />
+                  </>
+                }
+              />
+
+              {/* Public Commerce Routes */}
+              <Route path="/collections" element={<CollectionsPage />} />
+              <Route path="/collections/:categorySlug" element={<CollectionsPage />} />
+              <Route
+                path="/products/:productSlug"
+                element={<ProductDetailPage onOpenSizeGuide={openSizeGuide} />}
+              />
+              <Route path="/cart" element={<CartPage />} />
+              <Route path="/checkout" element={<CheckoutPage />} />
+              <Route
+                path="/order-confirmation/:publicOrderNumber"
+                element={<OrderConfirmationPage />}
+              />
+              <Route path="/track-order" element={<TrackOrderPage />} />
+              <Route path="/wishlist" element={<WishlistPage />} />
+
+              {/* Customer Account Routes */}
+              <Route path="/account" element={<AccountPage />} />
+              <Route path="/account/orders" element={<AccountPage />} />
+              <Route path="/account/addresses" element={<AccountPage />} />
+              <Route
+                path="/account/orders/:publicOrderNumber"
+                element={<OrderDetailCustomerPage />}
+              />
+
+              {/* Info & Policies */}
+              <Route path="/contact" element={<PolicyPage type="contact" />} />
+              <Route path="/privacy" element={<PolicyPage type="privacy" />} />
+              <Route path="/terms" element={<PolicyPage type="terms" />} />
+              <Route path="/returns" element={<PolicyPage type="returns" />} />
+
+              {/* Protected Admin Routes */}
+              <Route
+                path="/admin"
+                element={
+                  <AdminLayout>
+                    <AdminOverviewPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/products"
+                element={
+                  <AdminLayout>
+                    <AdminProductsPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/products/new"
+                element={
+                  <AdminLayout>
+                    <AdminProductEditorPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/products/:id/edit"
+                element={
+                  <AdminLayout>
+                    <AdminProductEditorPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/categories"
+                element={
+                  <AdminLayout>
+                    <AdminCategoriesPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/orders"
+                element={
+                  <AdminLayout>
+                    <AdminOrdersPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/orders/:id"
+                element={
+                  <AdminLayout>
+                    <AdminOrdersPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/payments"
+                element={
+                  <AdminLayout>
+                    <AdminPaymentsPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/storage"
+                element={
+                  <AdminLayout>
+                    <AdminStoragePage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/team"
+                element={
+                  <AdminLayout>
+                    <AdminTeamPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/settings"
+                element={
+                  <AdminLayout>
+                    <AdminSettingsPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/audit-logs"
+                element={
+                  <AdminLayout>
+                    <AdminAuditLogsPage />
+                  </AdminLayout>
+                }
+              />
+
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </ErrorBoundary>
+        </main>
+
+        <Footer />
+      </div>
+
+      {introDone && isHome && <FloatingActions />}
+      {introDone && isHome && <DesktopCursorAccent />}
+      <OfflineIndicator />
+
+      <PieceDetailModal
+        piece={selectedPiece}
+        onClose={() => setSelectedPiece(null)}
+        onOpenSizeGuide={openSizeGuide}
+      />
+
+      <SizeFitGuideModal
+        open={sizeGuideOpen}
+        initialTab={sizeGuideTab}
+        onClose={() => setSizeGuideOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <StoreProvider>
+        <AppShell />
+      </StoreProvider>
+    </BrowserRouter>
+  );
+}

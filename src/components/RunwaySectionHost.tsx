@@ -1,0 +1,538 @@
+import { ArrowRight, Eye, Ruler } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { RUNWAY_LOOKS, type RunwayPiece } from '../data/brand';
+import {
+  registerRunwayElement,
+  type RunwayPieceDetailEvent,
+} from '../runway/registerRunwayElement';
+import {
+  mountRunwayBackdropScene,
+  type LightingPreset,
+  type RunwayBackdropController,
+} from '../three/runwayBackdropScene';
+
+interface RunwaySectionHostProps {
+  onSelectPiece: (piece: RunwayPiece) => void;
+  onOpenSizeGuide: () => void;
+}
+
+const LIGHTING_PRESETS: Array<{ id: LightingPreset; label: string }> = [
+  { id: 'obsidian', label: 'Obsidian' },
+  { id: 'champagne', label: 'Champagne' },
+  { id: 'atelier', label: 'Atelier' },
+];
+
+export function RunwaySectionHost({
+  onSelectPiece,
+  onOpenSizeGuide,
+}: RunwaySectionHostProps) {
+  const runwayRef = useRef<HTMLElement | null>(null);
+  const webglMountRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<RunwayBackdropController | null>(null);
+  const onSelectPieceRef = useRef(onSelectPiece);
+  onSelectPieceRef.current = onSelectPiece;
+
+  const [preset, setPreset] = useState<LightingPreset>('obsidian');
+
+  useEffect(() => {
+    registerRunwayElement();
+
+    const mount = webglMountRef.current;
+    const runway = runwayRef.current;
+    if (!mount || !runway) return;
+
+    let ctrl: RunwayBackdropController | null = null;
+    try {
+      ctrl = mountRunwayBackdropScene(mount, 'obsidian');
+      backdropRef.current = ctrl;
+    } catch {
+      // Fallback gradient background inside .rw__left remains visible if WebGL unavailable
+    }
+
+    const ro = new ResizeObserver(() => {
+      if (ctrl && mount) {
+        ctrl.resize(mount.clientWidth, mount.clientHeight);
+      }
+    });
+    ro.observe(mount);
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        ctrl?.setActive(entries.some((e) => e.isIntersecting));
+      },
+      { threshold: 0 }
+    );
+    io.observe(runway);
+
+    const onAngle = (e: Event) => {
+      const detail = (e as CustomEvent<{ angle: number }>).detail;
+      ctrl?.setTargetAngle(detail.angle);
+    };
+
+    const onParallax = (e: Event) => {
+      const detail = (e as CustomEvent<{ nx: number; ny: number }>).detail;
+      ctrl?.setPointer(detail.nx, detail.ny);
+    };
+
+    const onPiece = (e: Event) => {
+      const detail = (e as CustomEvent<RunwayPieceDetailEvent>).detail;
+      const look = RUNWAY_LOOKS[detail.lookIndex];
+      const piece = look?.pieces.find((p) => p.pinNumber === detail.pinNumber);
+      if (piece) onSelectPieceRef.current(piece);
+    };
+
+    runway.addEventListener('rw-angle', onAngle);
+    runway.addEventListener('rw-parallax', onParallax);
+    runway.addEventListener('rw-piece-select', onPiece);
+
+    return () => {
+      runway.removeEventListener('rw-angle', onAngle);
+      runway.removeEventListener('rw-parallax', onParallax);
+      runway.removeEventListener('rw-piece-select', onPiece);
+      ro.disconnect();
+      io.disconnect();
+      ctrl?.dispose();
+      backdropRef.current = null;
+    };
+  }, []);
+
+  const handlePreset = (next: LightingPreset) => {
+    setPreset(next);
+    backdropRef.current?.setLightingPreset(next);
+  };
+
+  const inlineTokens = {
+    '--rw-c-stage': '#0b0b0c',
+    '--rw-c-panel': '#0f0f11',
+    '--rw-c-text': '#f3ede2',
+    '--rw-c-muted': '#a69e90',
+    '--rw-c-accent': '#d8c39a',
+    '--rw-c-on-accent': '#0b0b0c',
+    '--rw-c-line': 'rgba(243,237,226,0.14)',
+    '--rw-card': '#161619',
+    '--rw-hf': "var(--font-heading--family, 'Cormorant Garamond', Georgia, serif)",
+    '--rw-hw': '400',
+    '--rw-h-d': '46px',
+    '--rw-h-m': '24px',
+    '--rw-sub-d': '12px',
+    '--rw-sub-m': '12px',
+    '--rw-label-d': '10px',
+    '--rw-label-m': '9px',
+    '--rw-chip-d': '17px',
+    '--rw-chip-m': '18px',
+    '--rw-ph-d': '18px',
+    '--rw-ph-m': '16px',
+    '--rw-pt-size-d': '13px',
+    '--rw-pt-size-m': '12px',
+    '--rw-opt-d': '11px',
+    '--rw-opt-m': '11px',
+    '--rw-thumb-d': '92px',
+    '--rw-thumb-m': '62px',
+    '--rw-tag-top': '18px',
+    '--rw-tag-left': '0px',
+    '--rw-thumb-radius': '0px',
+    '--rw-morph': '900ms',
+    '--rw-bar-r': '20px',
+    '--rw-panel-w': '380px',
+    '--rw-panel-pad-d': '32px',
+    '--rw-radius': '0px',
+    '--rw-max': 'none',
+    '--rw-speed': '5s',
+    '--rw-ax': '50%',
+  } as React.CSSProperties;
+
+  const customElementProps: Record<string, unknown> = {
+    ref: runwayRef,
+    id: 'Runway-template--28035983671601__the_runway_wdM8BG',
+    className: 'rw rw--popup rw--list has-dividers has-border',
+    'data-feel': 'balanced',
+    'data-blur': 'true',
+    'data-mblur': 'true',
+    'data-style': 'ring',
+    'data-mstyle': 'classic',
+    'data-fit': 'true',
+    'data-height-mode': 'original',
+    'data-height-vh': '100',
+    'data-mheight-mode': 'custom',
+    'data-mheight-vh': '109',
+    'data-reflect': 'false',
+    'data-autoplay': 'true',
+    'data-speed': '5000',
+    style: inlineTokens,
+  };
+
+  return (
+    <section id="runway" aria-label="FORM & FIT Runway">
+      {React.createElement(
+        'runway-section',
+        customElementProps,
+        <div className="rw__sticky">
+          <div className="rw__grid">
+            {/* Left stage with Three.js studio backdrop + protected 6-look 3D ring */}
+            <div className="rw__left">
+              <div ref={webglMountRef} className="rw__webgl-layer" aria-hidden="true" />
+              <div className="rw__webgl-vignette" aria-hidden="true" />
+
+              <div className="rw__head">
+                <div className="rw__intro">
+                  <h2 className="rw__title">FORM &amp; FIT — Try the Look.</h2>
+                  <p className="rw__sub">
+                    Six ways to wear it. Discover the FORM &amp; FIT collection.
+                  </p>
+                </div>
+
+                <div
+                  className="rw__studio-bar"
+                  role="group"
+                  aria-label="Runway studio lighting preset"
+                >
+                  {LIGHTING_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`rw__studio-btn ${preset === p.id ? 'is-active' : ''}`}
+                      onClick={() => handlePreset(p.id)}
+                      aria-pressed={preset === p.id}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <span className="rw__sr" aria-live="polite" aria-atomic="true" data-rw-live />
+              </div>
+
+              <div
+                className="rw__stage"
+                data-rw-stage
+                tabIndex={0}
+                role="region"
+                aria-roledescription="carousel"
+                aria-label="FORM & FIT — Try the Look. Use arrow keys or swipe to change look"
+              >
+                {/* Queue bodies (script clones 0..5 -> 6..11) */}
+                <div className="rw__actors" data-rw-actors>
+                  {RUNWAY_LOOKS.map((look) => (
+                    <div
+                      key={look.index}
+                      className="rw__model"
+                      data-rw-model
+                      data-index={look.index}
+                      aria-hidden="true"
+                    >
+                      <span className="rw__shadow" />
+                      <div className="rw__figure" style={{ '--rw-ar': '0.5625' } as React.CSSProperties}>
+                        <div className="rw__art">
+                          <img
+                            src={look.model640}
+                            srcSet={`${look.model640} 640w, ${look.model1080} 1080w`}
+                            sizes="(min-width: 1800px) 540px, (min-width: 750px) 420px, 320px"
+                            loading="eager"
+                            decoding="async"
+                            width={1100}
+                            height={1956}
+                            draggable={false}
+                            data-model-image
+                            alt={look.alt}
+                          />
+                          <button
+                            type="button"
+                            className="rw__hit"
+                            data-rw-go={look.index}
+                            aria-label={`Look ${look.number}: ${look.name}`}
+                            tabIndex={-1}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Front heroes (shown at rest via rw--still) */}
+                <div className="rw__heroes" data-rw-heroes>
+                  {RUNWAY_LOOKS.map((look) => (
+                    <div
+                      key={look.index}
+                      className={`rw__hero ${look.index === 0 ? 'is-on' : ''}`}
+                      data-rw-hero
+                      data-index={look.index}
+                      data-name={look.name}
+                      data-label={`Look ${look.index + 1}: ${look.name}`}
+                      data-probe={look.model640}
+                      aria-hidden={look.index === 0 ? 'false' : 'true'}
+                    >
+                      <div className="rw__morph">
+                        <span className="rw__shadow" />
+                        <div
+                          className="rw__figure"
+                          style={{ '--rw-ar': '0.5625' } as React.CSSProperties}
+                        >
+                          <div className="rw__art">
+                            <img
+                              src={look.model640}
+                              srcSet={`${look.model640} 640w, ${look.model1080} 1080w`}
+                              sizes="(min-width: 1800px) 540px, (min-width: 750px) 420px, 320px"
+                              loading="eager"
+                              decoding="async"
+                              width={1100}
+                              height={1956}
+                              draggable={false}
+                              data-model-image
+                              alt={look.alt}
+                            />
+                            <button
+                              type="button"
+                              className="rw__zoom"
+                              data-rw-zoom
+                              aria-label={`View look: ${look.name}`}
+                              tabIndex={look.index === 0 ? 0 : -1}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <span className="rw__sweep" aria-hidden="true" />
+
+                <span className="rw__cursor" data-rw-cursor aria-hidden="true">
+                  <span className="rw__cursor-in">
+                    <span className="rw__cursor-label rw__cursor-drag">Drag</span>
+                    <span className="rw__cursor-label rw__cursor-view">View</span>
+                  </span>
+                </span>
+
+                <span className="rw__walk" aria-hidden="true">
+                  <span className="rw__walk-line" />
+                </span>
+              </div>
+
+              {/* Desktop controls row */}
+              <div className="rw__controls">
+                <button
+                  type="button"
+                  className="rw__icon"
+                  data-rw-prev
+                  aria-label="Previous look"
+                >
+                  <svg
+                    width="26"
+                    height="14"
+                    viewBox="0 0 26 14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M25 7H1M7 1L1 7l6 6" />
+                  </svg>
+                </button>
+
+                <div className="rw__ticks">
+                  {RUNWAY_LOOKS.map((look) => (
+                    <button
+                      key={look.index}
+                      type="button"
+                      className="rw__tick"
+                      data-rw-tick={look.index}
+                      aria-current={look.index === 0 ? 'true' : 'false'}
+                      aria-label={`Look ${look.index + 1}: ${look.name}`}
+                    >
+                      <span className="rw__tick-bar" />
+                      <span className="rw__tick-label">
+                        {look.number}
+                        <span className="rw__tick-name">{`\u00A0\u00A0${look.name}`}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  className="rw__icon rw__auto"
+                  data-rw-auto
+                  aria-pressed="false"
+                  aria-label="Toggle autoplay"
+                >
+                  <svg
+                    className="rw__ic-play"
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                  >
+                    <path d="M7 4.5v15l12.5-7.5z" />
+                  </svg>
+                  <svg
+                    className="rw__ic-pause"
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                  >
+                    <path d="M6.5 4.5h3.5v15H6.5zM14 4.5h3.5v15H14z" />
+                  </svg>
+                </button>
+
+                <button type="button" className="rw__icon" data-rw-next aria-label="Next look">
+                  <svg
+                    width="26"
+                    height="14"
+                    viewBox="0 0 26 14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M1 7h24M19 1l6 6-6 6" />
+                  </svg>
+                </button>
+              </div>
+
+              {/* View Look popup lightbox */}
+              <div
+                className="rw__lb"
+                data-rw-lb
+                data-word="Look"
+                role="region"
+                aria-label="View look"
+                aria-hidden="true"
+              >
+                <div className="rw__lb-stage" data-rw-lb-stage />
+                <div className="rw__lb-top">
+                  <p className="rw__lb-cap">
+                    <span className="rw__lb-kicker" data-rw-lb-kicker />
+                    <span className="rw__lb-name" data-rw-lb-name />
+                  </p>
+                  <button
+                    type="button"
+                    className="rw__lb-close"
+                    data-rw-zoom-close
+                    aria-label="Close look view"
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                    >
+                      <path d="M5 5l14 14M19 5L5 19" />
+                    </svg>
+                  </button>
+                </div>
+                <p className="rw__lb-hint">Outfit breakdown — tap any piece for details</p>
+              </div>
+            </div>
+
+            {/* Right non-commerce Look Details panel */}
+            <aside className="rw__panel has-rule" aria-label="Look details">
+              <div className="rw__panel-inner">
+                <div className="rw__panel-head">
+                  <h3 className="rw__panel-title">Look Details</h3>
+                  <span className="rw__label" data-rw-pieces>
+                    3 pieces
+                  </span>
+                </div>
+
+                {RUNWAY_LOOKS.map((look) => (
+                  <div
+                    key={look.index}
+                    className={`rw__look-panel ${look.index === 0 ? 'is-in' : ''}`}
+                    data-rw-panel={look.index}
+                    hidden={look.index !== 0}
+                  >
+                    <div className="rw__mhead">
+                      <span className="rw__mhead-title">{look.name}</span>
+                      <span className="rw__label">{look.piecesLabel}</span>
+                    </div>
+
+                    <ul className="rw__items" role="list">
+                      {look.pieces.map((piece) => (
+                        <li
+                          key={piece.pinNumber}
+                          className="rw__item"
+                          data-rw-card={piece.pinNumber}
+                          style={{ '--i': piece.pinNumber } as React.CSSProperties}
+                          data-title={piece.name}
+                        >
+                          {piece.isNew && (
+                            <span className="rw__tag">
+                              <span className="rw__tag-text">Featured</span>
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            className="rw__media"
+                            data-rw-detail
+                            tabIndex={-1}
+                            aria-hidden="true"
+                          >
+                            <img
+                              src={piece.image}
+                              width={piece.thumbWidth}
+                              height={piece.thumbHeight}
+                              loading="lazy"
+                              decoding="async"
+                              alt=""
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+
+                          <div className="rw__info">
+                            <span className="rw__type">{piece.category}</span>
+                            <button type="button" className="rw__name" data-rw-detail>
+                              {piece.name}
+                            </button>
+                            <span className="rw__desc-short">{piece.description}</span>
+                          </div>
+
+                          <button
+                            type="button"
+                            className="rw__detail-btn"
+                            data-rw-detail
+                            aria-label={`View details for ${piece.name}`}
+                          >
+                            <Eye size={16} strokeWidth={1.6} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <div className="rw__panel-footer">
+                      <p className="rw__statement">
+                        {look.editorialNote} Browse styling pieces in person at FORM &amp; FIT,
+                        Tiruppur.
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2.5">
+                        <a href="#collections" className="rw__explore-link">
+                          <span>Explore the collection</span>
+                          <ArrowRight size={15} strokeWidth={1.5} />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={onOpenSizeGuide}
+                          className="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-[12px] font-medium tracking-[0.06em] text-[#d8c39a] transition-opacity hover:opacity-80"
+                        >
+                          <Ruler size={14} strokeWidth={1.6} aria-hidden="true" />
+                          <span>Size &amp; Fit Guide</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <template data-rw-pieces-text>{look.piecesLabel}</template>
+                  </div>
+                ))}
+              </div>
+            </aside>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
