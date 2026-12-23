@@ -10,7 +10,7 @@ if (typeof window !== 'undefined') {
 }
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { assertServerSupabasePublicEnv } from './env';
+import { assertServerSupabasePublicEnv } from './env.js';
 
 let cachedServerPublicClient: SupabaseClient | null = null;
 

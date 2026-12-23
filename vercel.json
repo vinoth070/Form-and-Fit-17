@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/storage/*.ts": {
+      "includeFiles": "{server/**,firebase-applet-config.json}"
+    }
+  },
   "rewrites": [
     {
       "source": "/((?!api/|assets/|src/|favicon\\.png|apple-touch-icon\\.png|pwa-.*\\.png|manifest\\.webmanifest|sw\\.js|workbox-.*\\.js|offline\\.html).*)",

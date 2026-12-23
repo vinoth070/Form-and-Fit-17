@@ -4,8 +4,8 @@ import {
   getSupabaseStoragePublicUrl,
   isConfigError,
   verifyOwnerOrAdminRequest,
-} from '../../server/firebaseAdmin';
-import { getSupabaseAdminClient } from '../../server/supabaseAdmin';
+} from '../../server/firebaseAdmin.js';
+import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 
 const BUCKET = 'form-fit-media';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB individual file limit

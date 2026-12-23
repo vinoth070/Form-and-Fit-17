@@ -3,8 +3,8 @@ import {
   getSupabaseStoragePublicUrl,
   isConfigError,
   verifyOwnerOrAdminRequest,
-} from '../../server/firebaseAdmin';
-import { getSupabaseAdminClient } from '../../server/supabaseAdmin';
+} from '../../server/firebaseAdmin.js';
+import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 
 const BUCKET = 'form-fit-media';
 const FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other'] as const;

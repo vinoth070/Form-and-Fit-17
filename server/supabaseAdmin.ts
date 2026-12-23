@@ -13,7 +13,7 @@ if (typeof window !== 'undefined') {
 }
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { assertServerSupabaseAdminEnv } from './env';
+import { assertServerSupabaseAdminEnv } from './env.js';
 
 let cachedAdminClient: SupabaseClient | null = null;
 

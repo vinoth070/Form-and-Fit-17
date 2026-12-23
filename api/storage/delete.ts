@@ -3,8 +3,8 @@ import {
   getSupabaseStoragePublicUrl,
   isConfigError,
   verifyOwnerOrAdminRequest,
-} from '../../server/firebaseAdmin';
-import { getSupabaseAdminClient } from '../../server/supabaseAdmin';
+} from '../../server/firebaseAdmin.js';
+import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 
 const BUCKET = 'form-fit-media';
 const SAFE_STORAGE_PATH_RE = /^(products|payment-qr|banners|categories|other)\/[a-zA-Z0-9._-]+$/;
