@@ -707,8 +707,12 @@ async function readApiErrorMessage(res: Response, fallback: string): Promise<str
   try {
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
-      const json = (await res.json()) as { error?: string };
-      if (json?.error) return json.error;
+      const json = (await res.json()) as { error?: string; code?: string };
+      const code = typeof json?.code === 'string' && json.code.trim() ? json.code.trim() : '';
+      if (json?.error) {
+        return code && !json.error.includes(code) ? `${json.error} (${code})` : json.error;
+      }
+      if (code) return `${fallback} (${code})`;
     } else {
       const text = (await res.text()).trim();
       if (text && !text.startsWith('<')) return text.slice(0, 220);
@@ -719,28 +723,78 @@ async function readApiErrorMessage(res: Response, fallback: string): Promise<str
   return fallback;
 }
 
+const TOKEN_REFRESH_BUFFER_MS = 60_000;
+
+function isLikelyJwt(token: string): boolean {
+  const parts = token.split('.');
+  return parts.length === 3 && parts.every((part) => part.length > 0);
+}
+
 /**
- * Calls a protected /api/storage/* route using the current Firebase ID token.
- * If the token is expired (HTTP 401), automatically force-refreshes once and retries.
+ * Calls a protected /api/storage/* route using a fresh Firebase ID token.
+ * - Waits for auth.authStateReady() before reading auth.currentUser.
+ * - Proactively refreshes tokens expiring within 60 seconds.
+ * - Retries strictly ONCE with getIdToken(true) on a retryable HTTP 401.
+ * - Always returns the server response so callers surface the real error/code.
  */
 async function fetchWithFreshFirebaseToken(url: string, init: RequestInit = {}): Promise<Response> {
+  await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in with an authorized admin account to continue.');
 
+  let needsRefresh = false;
+  try {
+    const tokenResult = await user.getIdTokenResult(false);
+    const expiresAtMs = Date.parse(tokenResult.expirationTime);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs - Date.now() <= TOKEN_REFRESH_BUFFER_MS) {
+      needsRefresh = true;
+    }
+  } catch {
+    needsRefresh = true;
+  }
+
+  let didForceRefresh = false;
+  const getValidatedToken = async (forceRefresh: boolean): Promise<string> => {
+    if (forceRefresh) didForceRefresh = true;
+    const raw = (await user.getIdToken(forceRefresh)).trim();
+    if (!raw || !isLikelyJwt(raw)) {
+      if (!didForceRefresh) {
+        didForceRefresh = true;
+        const retried = (await user.getIdToken(true)).trim();
+        if (retried && isLikelyJwt(retried)) return retried;
+      }
+      throw new Error('Unable to obtain a valid sign-in token. Please sign out and sign in again.');
+    }
+    return raw;
+  };
+
   const execute = async (forceRefresh: boolean) => {
-    const idToken = await user.getIdToken(forceRefresh);
+    const idToken = await getValidatedToken(forceRefresh);
     const headers = new Headers(init.headers || {});
     headers.set('Authorization', `Bearer ${idToken}`);
     return fetch(url, { ...init, headers });
   };
 
-  let res = await execute(false);
-  if (res.status === 401) {
-    res = await execute(true);
-    if (res.status === 401) {
-      throw new Error('Your sign-in session expired or is no longer valid. Please sign out and sign in again.');
+  let res = await execute(needsRefresh);
+  if (res.status === 401 && !didForceRefresh) {
+    let retryable = true;
+    try {
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const body = (await res.clone().json()) as { retryable?: boolean };
+        if (body?.retryable === false) {
+          retryable = false;
+        }
+      }
+    } catch {
+      // If the error body is not JSON, still allow one forced refresh retry.
+    }
+
+    if (retryable) {
+      res = await execute(true);
     }
   }
+
   return res;
 }
 
@@ -748,8 +802,9 @@ export async function fetchPrivateDraftSignedUrl(
   storagePath: string,
   bucket: string = SUPABASE_PRIVATE_DRAFT_BUCKET
 ): Promise<string | null> {
-  const user = auth.currentUser;
-  if (!user || !storagePath || storagePath.startsWith('/')) return null;
+  if (!storagePath || storagePath.startsWith('/')) return null;
+  await auth.authStateReady();
+  if (!auth.currentUser) return null;
   try {
     const res = await fetchWithFreshFirebaseToken('/api/storage/signed-url', {
       method: 'POST',
@@ -811,8 +866,6 @@ export async function deleteStorageObjectByPath(
   publicUrl?: string,
   bucket: string = SUPABASE_MEDIA_BUCKET
 ): Promise<{ deleted: true; path: string }> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Authentication required to delete media files.');
   const res = await fetchWithFreshFirebaseToken('/api/storage/delete', {
     method: 'POST',
     headers: {
@@ -855,8 +908,6 @@ async function requestOrphanSupabaseDelete(storagePath: string, bucket: string):
 }
 
 export async function fetchSupabaseStorageUsage(): Promise<SupabaseStorageUsageResponse> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in as store owner/admin to view live storage usage.');
   const res = await fetchWithFreshFirebaseToken('/api/storage/usage', {
     method: 'GET',
     cache: 'no-store',
@@ -897,6 +948,7 @@ export async function uploadPublicImage(params: {
   mimeType: string;
   assetId: string;
 }> {
+  await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in before uploading images.');
   if (!ALLOWED_IMAGE_MIME_TYPES.has(params.file.type)) {

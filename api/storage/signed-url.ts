@@ -37,7 +37,11 @@ export default async function handler(req: any, res: any) {
 
   const authResult = await verifyOwnerOrAdminRequest(req);
   if (!authResult.ok) {
-    return res.status(authResult.status).json({ error: authResult.error });
+    return res.status(authResult.status).json({
+      error: authResult.error,
+      ...(authResult.code ? { code: authResult.code } : {}),
+      ...(authResult.retryable !== undefined ? { retryable: authResult.retryable } : {}),
+    });
   }
 
   const body = parseJsonBody(req.body);
