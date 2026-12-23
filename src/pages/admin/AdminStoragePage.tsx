@@ -403,7 +403,7 @@ export function AdminStoragePage() {
       } else {
         // Object exists in live Supabase bucket without a Firestore registry entry:
         // delete securely via the shared deleteStorageObjectByPath helper (checks JSON + deleted: true).
-        await deleteStorageObjectByPath(row.storagePath, row.publicUrl);
+        await deleteStorageObjectByPath(row.storagePath, row.publicUrl, row.bucket);
       }
       setPendingDeleteKey(null);
       setNotice(`Deleted "${row.fileName}" from ${SUPABASE_MEDIA_BUCKET}. Refreshing live storage stats...`);
@@ -641,6 +641,14 @@ export function AdminStoragePage() {
               <dt className="text-[#a69e90]">Unused Files</dt>
               <dd className="m-0 text-amber-200">{stats.unusedCount}</dd>
             </div>
+            {liveUsage?.privateDraftBucketAvailable && (
+              <div className="flex justify-between">
+                <dt className="text-[#a69e90]">Private Drafts</dt>
+                <dd className="m-0 text-[#d8c39a]">
+                  {liveUsage.privateDraftFileCount ?? 0} · {formatBytes(liveUsage.privateDraftUsedBytes ?? 0)}
+                </dd>
+              </div>
+            )}
           </dl>
         </div>
 

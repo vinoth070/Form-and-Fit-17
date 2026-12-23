@@ -142,6 +142,7 @@
         "isTrending": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
         "isSeedDraft": { "type": "boolean" },
+        "visiblePages": { "type": "array" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -197,6 +198,8 @@
         "paymentStatus": { "type": "string", "enum": ["not_started", "instructions_shown", "reference_submitted", "under_review", "verified", "rejected", "refund_pending", "refunded"] },
         "orderStatus": { "type": "string", "enum": ["placed", "accepted", "preparing", "shipped", "out_for_delivery", "delivered", "cancelled"] },
         "customerNote": { "type": "string", "maxLength": 500 },
+        "alterationNote": { "type": "string", "maxLength": 600 },
+        "stockRestored": { "type": "boolean" },
         "estimatedDeliveryText": { "type": "string", "maxLength": 160 },
         "trackingCarrier": { "type": "string", "maxLength": 80 },
         "trackingNumber": { "type": "string", "maxLength": 80 },
@@ -290,8 +293,8 @@
       "properties": {
         "bucket": { "type": "string", "maxLength": 120 },
         "storagePath": { "type": "string", "maxLength": 400 },
-        "publicUrl": { "type": "string", "maxLength": 1000 },
-        "ownerType": { "type": "string", "enum": ["product", "qr", "category", "seed"] },
+        "publicUrl": { "type": "string", "maxLength": 1000, "description": "Public HTTPS URL for public buckets; empty string for form-fit-private-drafts." },
+        "ownerType": { "type": "string", "enum": ["product", "qr", "category", "banner", "seed", "other"] },
         "ownerId": { "type": "string", "maxLength": 128 },
         "fileName": { "type": "string", "maxLength": 200 },
         "fileSizeBytes": { "type": "number" },
@@ -315,6 +318,38 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorEmail", "action", "entityType", "entityId", "summary", "createdAt"]
+    },
+    "RunwayModel": {
+      "title": "RunwayModel",
+      "description": "Host-managed Runway look and linked clothing items.",
+      "type": "object",
+      "properties": {
+        "number": { "type": "string", "maxLength": 12 },
+        "name": { "type": "string", "maxLength": 120 },
+        "alt": { "type": "string", "maxLength": 240 },
+        "modelImageUrl": { "type": "string", "maxLength": 1000 },
+        "sortOrder": { "type": "number" },
+        "items": { "type": "array" },
+        "isPublished": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["number", "name", "alt", "modelImageUrl", "sortOrder", "items", "isPublished", "isArchived", "updatedAt"]
+    },
+    "NavigationItem": {
+      "title": "NavigationItem",
+      "description": "Host-managed header navigation link.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "maxLength": 60 },
+        "href": { "type": "string", "maxLength": 240 },
+        "to": { "type": "string", "maxLength": 240 },
+        "isRoute": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "isVisible": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "href", "to", "isRoute", "sortOrder", "isVisible", "updatedAt"]
     }
   },
   "firestore": {
@@ -381,6 +416,14 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable admin audit log."
+    },
+    "/runwayModels/{modelId}": {
+      "schema": { "$ref": "#/entities/RunwayModel" },
+      "description": "Host-managed Runway looks and linked product items."
+    },
+    "/navigationItems/{itemId}": {
+      "schema": { "$ref": "#/entities/NavigationItem" },
+      "description": "Host-managed storefront navigation links."
     }
   }
 }

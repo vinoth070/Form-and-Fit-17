@@ -1,38 +1,141 @@
 import { ArrowRight, Eye, Ruler } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
-import { RUNWAY_LOOKS, type RunwayPiece } from '../data/brand';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useStore } from '../context/StoreContext';
+import { RUNWAY_LOOKS, type RunwayLook, type RunwayPiece } from '../data/brand';
+import { fetchPublishedRunwayModels } from '../lib/firestoreService';
 import {
   registerRunwayElement,
   type RunwayPieceDetailEvent,
 } from '../runway/registerRunwayElement';
 import {
   mountRunwayBackdropScene,
-  type LightingPreset,
   type RunwayBackdropController,
 } from '../three/runwayBackdropScene';
+import type { ProductRecord, RunwayModelRecord } from '../types/commerce';
 
 interface RunwaySectionHostProps {
   onSelectPiece: (piece: RunwayPiece) => void;
   onOpenSizeGuide: () => void;
 }
 
-const LIGHTING_PRESETS: Array<{ id: LightingPreset; label: string }> = [
-  { id: 'obsidian', label: 'Obsidian' },
-  { id: 'champagne', label: 'Champagne' },
-  { id: 'atelier', label: 'Atelier' },
+interface EnhancedRunwayPiece extends RunwayPiece {
+  productSlug?: string;
+  outOfStock?: boolean;
+}
+
+interface EnhancedRunwayLook extends Omit<RunwayLook, 'pieces'> {
+  pieces: EnhancedRunwayPiece[];
+}
+
+function isProductOutOfStock(product: ProductRecord | undefined, fallbackFlag?: boolean): boolean {
+  if (!product) return Boolean(fallbackFlag);
+  if (product.stockStatus === 'out_of_stock') return true;
+  if (typeof product.stockQuantity === 'number' && product.stockQuantity <= 0) return true;
+  return Boolean(fallbackFlag);
+}
+
+const DEFAULT_PINS: Array<{ left: string; top: string }> = [
+  { left: '46%', top: '34%' },
+  { left: '54%', top: '58%' },
+  { left: '48%', top: '82%' },
 ];
 
 export function RunwaySectionHost({
   onSelectPiece,
   onOpenSizeGuide,
 }: RunwaySectionHostProps) {
+  const { products } = useStore();
   const runwayRef = useRef<HTMLElement | null>(null);
   const webglMountRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<RunwayBackdropController | null>(null);
   const onSelectPieceRef = useRef(onSelectPiece);
   onSelectPieceRef.current = onSelectPiece;
 
-  const [preset, setPreset] = useState<LightingPreset>('obsidian');
+  const [hostModels, setHostModels] = useState<RunwayModelRecord[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetchPublishedRunwayModels()
+      .then((list) => {
+        if (active) setHostModels(list.filter((m) => m.isPublished && !m.isArchived && m.modelImageUrl));
+      })
+      .catch(() => {
+        // Fallback smoothly to built-in Runway looks
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const looks: EnhancedRunwayLook[] = useMemo(() => {
+    if (hostModels.length === 0) {
+      return RUNWAY_LOOKS.map((l) => ({
+        ...l,
+        pieces: l.pieces.map((p) => ({ ...p })),
+      }));
+    }
+
+    const byId = new Map<string, ProductRecord>();
+    const bySlug = new Map<string, ProductRecord>();
+    for (const prod of products) {
+      byId.set(prod.id, prod);
+      if (prod.slug) bySlug.set(prod.slug, prod);
+    }
+
+    // Feed 6 ring slots cleanly to preserve protected 3D ring physics (cycles if < 6 published)
+    return Array.from({ length: 6 }, (_, slotIdx) => {
+      const model = hostModels[slotIdx % hostModels.length];
+      const modelNum = String(slotIdx + 1).padStart(2, '0');
+      const items = (model.items || []).slice(0, 6);
+      const pieces: EnhancedRunwayPiece[] = items.map((item, pIdx) => {
+        const linkedProd =
+          (item.productId ? byId.get(item.productId) : undefined) ||
+          (item.productSlug ? bySlug.get(item.productSlug) : undefined);
+        const pin = DEFAULT_PINS[pIdx % DEFAULT_PINS.length];
+        const pinNumber = ((pIdx % 3) + 1) as 1 | 2 | 3;
+        return {
+          pinNumber,
+          name: item.name || linkedProd?.name || 'Featured Piece',
+          category: item.category || linkedProd?.categoryName || 'Menswear',
+          description:
+            item.description ||
+            linkedProd?.shortDescription ||
+            'Curated pairing featured on the FORM & FIT runway.',
+          image: item.image || linkedProd?.primaryImageUrl || model.modelImageUrl,
+          thumbWidth: 320,
+          thumbHeight: 400,
+          isNew: Boolean(item.isNew),
+          pinLeft: pin.left,
+          pinTop: pin.top,
+          lookName: model.name,
+          lookNumber: model.number || modelNum,
+          productSlug: linkedProd?.slug || item.productSlug,
+          outOfStock: isProductOutOfStock(linkedProd, item.outOfStock),
+        };
+      });
+
+      return {
+        index: slotIdx,
+        number: model.number || modelNum,
+        name: model.name,
+        editorialNote: model.editorialNote || 'Styled from the FORM & FIT collection.',
+        model640: model.modelImageUrl,
+        model1080: model.modelImageUrl,
+        alt: model.alt || model.name,
+        piecesLabel: `${pieces.length} ${pieces.length === 1 ? 'piece' : 'pieces'}`,
+        pieces,
+      };
+    });
+  }, [hostModels, products]);
+
+  const looksRef = useRef(looks);
+  looksRef.current = looks;
+
+  const runwayKey = useMemo(() => {
+    if (hostModels.length === 0) return 'rw-default';
+    return `rw-cms-${hostModels.map((m) => m.id).join('-')}`;
+  }, [hostModels]);
 
   useEffect(() => {
     registerRunwayElement();
@@ -88,7 +191,7 @@ export function RunwaySectionHost({
 
     const onPiece = (e: Event) => {
       const detail = (e as CustomEvent<RunwayPieceDetailEvent>).detail;
-      const look = RUNWAY_LOOKS[detail.lookIndex];
+      const look = looksRef.current[detail.lookIndex];
       const piece = look?.pieces.find((p) => p.pinNumber === detail.pinNumber);
       if (piece) onSelectPieceRef.current(piece);
     };
@@ -107,12 +210,7 @@ export function RunwaySectionHost({
       ctrl?.dispose();
       backdropRef.current = null;
     };
-  }, []);
-
-  const handlePreset = (next: LightingPreset) => {
-    setPreset(next);
-    backdropRef.current?.setLightingPreset(next);
-  };
+  }, [runwayKey]);
 
   const inlineTokens = {
     '--rw-c-stage': '#0b0b0c',
@@ -155,6 +253,7 @@ export function RunwaySectionHost({
   } as React.CSSProperties;
 
   const customElementProps: Record<string, unknown> = {
+    key: runwayKey,
     ref: runwayRef,
     id: 'Runway-template--28035983671601__the_runway_wdM8BG',
     className: 'rw rw--popup rw--list has-dividers has-border',
@@ -181,7 +280,7 @@ export function RunwaySectionHost({
         customElementProps,
         <div className="rw__sticky">
           <div className="rw__grid">
-            {/* Left stage with Three.js studio backdrop + protected 6-look 3D ring */}
+            {/* Left stage with Three.js studio backdrop (locked to Obsidian) + protected 6-look 3D ring */}
             <div className="rw__left">
               <div ref={webglMountRef} className="rw__webgl-layer" aria-hidden="true" />
               <div className="rw__webgl-vignette" aria-hidden="true" />
@@ -189,27 +288,7 @@ export function RunwaySectionHost({
               <div className="rw__head">
                 <div className="rw__intro">
                   <h2 className="rw__title">FORM &amp; FIT — Try the Look.</h2>
-                  <p className="rw__sub">
-                    Six ways to wear it. Discover the FORM &amp; FIT collection.
-                  </p>
-                </div>
-
-                <div
-                  className="rw__studio-bar"
-                  role="group"
-                  aria-label="Runway studio lighting preset"
-                >
-                  {LIGHTING_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`rw__studio-btn ${preset === p.id ? 'is-active' : ''}`}
-                      onClick={() => handlePreset(p.id)}
-                      aria-pressed={preset === p.id}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+                  <p className="rw__sub">Discover the FORM &amp; FIT collection.</p>
                 </div>
 
                 <span className="rw__sr" aria-live="polite" aria-atomic="true" data-rw-live />
@@ -225,9 +304,9 @@ export function RunwaySectionHost({
               >
                 {/* Queue bodies (script clones 0..5 -> 6..11) */}
                 <div className="rw__actors" data-rw-actors>
-                  {RUNWAY_LOOKS.map((look) => (
+                  {looks.map((look) => (
                     <div
-                      key={look.index}
+                      key={`${runwayKey}-actor-${look.index}`}
                       className="rw__model"
                       data-rw-model
                       data-index={look.index}
@@ -263,9 +342,9 @@ export function RunwaySectionHost({
 
                 {/* Front heroes (shown at rest via rw--still) */}
                 <div className="rw__heroes" data-rw-heroes>
-                  {RUNWAY_LOOKS.map((look) => (
+                  {looks.map((look) => (
                     <div
-                      key={look.index}
+                      key={`${runwayKey}-hero-${look.index}`}
                       className={`rw__hero ${look.index === 0 ? 'is-on' : ''}`}
                       data-rw-hero
                       data-index={look.index}
@@ -344,9 +423,9 @@ export function RunwaySectionHost({
                 </button>
 
                 <div className="rw__ticks">
-                  {RUNWAY_LOOKS.map((look) => (
+                  {looks.map((look) => (
                     <button
-                      key={look.index}
+                      key={`${runwayKey}-tick-${look.index}`}
                       type="button"
                       className="rw__tick"
                       data-rw-tick={look.index}
@@ -442,19 +521,19 @@ export function RunwaySectionHost({
               </div>
             </div>
 
-            {/* Right non-commerce Look Details panel */}
+            {/* Right Look Details panel */}
             <aside className="rw__panel has-rule" aria-label="Look details">
               <div className="rw__panel-inner">
                 <div className="rw__panel-head">
                   <h3 className="rw__panel-title">Look Details</h3>
                   <span className="rw__label" data-rw-pieces>
-                    3 pieces
+                    {looks[0]?.piecesLabel || '3 pieces'}
                   </span>
                 </div>
 
-                {RUNWAY_LOOKS.map((look) => (
+                {looks.map((look) => (
                   <div
-                    key={look.index}
+                    key={`${runwayKey}-panel-${look.index}`}
                     className={`rw__look-panel ${look.index === 0 ? 'is-in' : ''}`}
                     data-rw-panel={look.index}
                     hidden={look.index !== 0}
@@ -465,19 +544,23 @@ export function RunwaySectionHost({
                     </div>
 
                     <ul className="rw__items" role="list">
-                      {look.pieces.map((piece) => (
+                      {look.pieces.map((piece, pIdx) => (
                         <li
-                          key={piece.pinNumber}
+                          key={`${look.index}-${piece.pinNumber}-${pIdx}`}
                           className="rw__item"
                           data-rw-card={piece.pinNumber}
                           style={{ '--i': piece.pinNumber } as React.CSSProperties}
                           data-title={piece.name}
                         >
-                          {piece.isNew && (
+                          {piece.outOfStock ? (
+                            <span className="rw__tag">
+                              <span className="rw__tag-text text-rose-300">Out of Stock</span>
+                            </span>
+                          ) : piece.isNew ? (
                             <span className="rw__tag">
                               <span className="rw__tag-text">Featured</span>
                             </span>
-                          )}
+                          ) : null}
 
                           <button
                             type="button"
@@ -499,10 +582,24 @@ export function RunwaySectionHost({
 
                           <div className="rw__info">
                             <span className="rw__type">{piece.category}</span>
-                            <button type="button" className="rw__name" data-rw-detail>
-                              {piece.name}
-                            </button>
+                            {piece.productSlug ? (
+                              <Link
+                                to={`/products/${piece.productSlug}`}
+                                className="rw__name no-underline hover:underline"
+                              >
+                                {piece.name}
+                              </Link>
+                            ) : (
+                              <button type="button" className="rw__name" data-rw-detail>
+                                {piece.name}
+                              </button>
+                            )}
                             <span className="rw__desc-short">{piece.description}</span>
+                            {piece.outOfStock && (
+                              <span className="mt-1 block text-[10px] font-semibold uppercase tracking-[0.14em] text-rose-300">
+                                Out of Stock
+                              </span>
+                            )}
                           </div>
 
                           <button
@@ -546,6 +643,17 @@ export function RunwaySectionHost({
           </div>
         </div>
       )}
+
+      {/* Go to Shop CTA positioned beneath the Runway without affecting 3D ring physics */}
+      <div className="border-y border-[rgba(243,237,226,0.12)] bg-[#0b0b0c] px-6 py-7 text-center">
+        <Link
+          to="/collections"
+          className="btn-champagne inline-flex h-12 items-center gap-2.5 px-9 text-[12px] font-semibold uppercase tracking-[0.18em] no-underline"
+        >
+          <span>GO TO SHOP</span>
+          <ArrowRight size={16} strokeWidth={1.7} />
+        </Link>
+      </div>
     </section>
   );
 }

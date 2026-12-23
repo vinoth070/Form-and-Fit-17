@@ -2,13 +2,19 @@ import { CheckCircle2, Star } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
-import { fetchVisibleProductReviews, submitProductReview } from '../lib/firestoreService';
+import {
+  fetchEligibleDeliveredOrderForReview,
+  fetchVisibleProductReviews,
+  submitProductReview,
+} from '../lib/firestoreService';
 import { formatDateTime } from '../lib/format';
-import type { ProductRecord, ProductReviewRecord } from '../types/commerce';
+import type { OrderRecord, ProductRecord, ProductReviewRecord } from '../types/commerce';
 
 export function ProductReviewsSection({ product }: { product: ProductRecord }) {
   const { user, profile } = useStore();
   const [reviews, setReviews] = useState<ProductReviewRecord[]>([]);
+  const [eligibleOrder, setEligibleOrder] = useState<OrderRecord | null>(null);
+  const [checkingEligibility, setCheckingEligibility] = useState(false);
   const [loading, setLoading] = useState(true);
   const [rating, setRating] = useState(5);
   const [title, setTitle] = useState('');
@@ -25,6 +31,28 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
       setLoading(false);
     }
   }, [product.id]);
+
+  useEffect(() => {
+    let active = true;
+    if (!user) {
+      setEligibleOrder(null);
+      return;
+    }
+    setCheckingEligibility(true);
+    fetchEligibleDeliveredOrderForReview(user.uid, product.id)
+      .then((ord) => {
+        if (active) setEligibleOrder(ord);
+      })
+      .catch(() => {
+        if (active) setEligibleOrder(null);
+      })
+      .finally(() => {
+        if (active) setCheckingEligibility(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, product.id]);
 
   useEffect(() => {
     load();
@@ -46,10 +74,15 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (!eligibleOrder) {
+      setError('Only customers with a delivered order containing this product can submit a review.');
+      return;
+    }
     setSubmitting(true);
     try {
       await submitProductReview({
         product,
+        orderId: eligibleOrder.id,
         rating,
         title,
         comment,
@@ -58,7 +91,7 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
       setTitle('');
       setComment('');
       setRating(5);
-      setNotice('Thank you! Your review has been published.');
+      setNotice('Thank you! Your verified review has been published.');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit review.');
@@ -135,10 +168,26 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
               </p>
             ) : alreadyReviewed ? (
               <p className="mt-2 text-[13px] text-emerald-300">
-                You have already submitted a review for this product. Thank you for your feedback!
+                You have already submitted a verified review for this product. Thank you for your feedback!
+              </p>
+            ) : checkingEligibility ? (
+              <p className="mt-2 text-[13px] text-[#a69e90]">
+                Checking delivered order eligibility...
+              </p>
+            ) : !eligibleOrder ? (
+              <p className="mt-2 text-[13px] leading-relaxed text-[#a69e90]">
+                Reviews are reserved for customers whose order containing this product has been
+                delivered. Once your order arrives, return here or use{' '}
+                <Link to="/account/orders" className="text-[#d8c39a] underline">
+                  My Orders
+                </Link>{' '}
+                to share verified feedback.
               </p>
             ) : (
               <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+                <p className="m-0 text-[11.5px] text-emerald-300">
+                  Verified delivered order: {eligibleOrder.publicOrderNumber}
+                </p>
                 <div>
                   <span className="block text-[11px] uppercase tracking-[0.14em] text-[#a69e90]">
                     Your Rating

@@ -51,6 +51,7 @@ export function AdminProductEditorPage() {
     isNewArrival: false,
     isTrending: false,
     isArchived: false,
+    visiblePages: [] as string[],
   });
 
   const [variants, setVariants] = useState<ProductVariant[]>(
@@ -104,6 +105,7 @@ export function AdminProductEditorPage() {
             isNewArrival: Boolean(prod.isNewArrival),
             isTrending: Boolean(prod.isTrending),
             isArchived: prod.isArchived === true,
+            visiblePages: Array.isArray(prod.visiblePages) ? prod.visiblePages : [],
           });
           if (prod.variants && prod.variants.length > 0) setVariants(prod.variants);
           if (prod.images && prod.images.length > 0) {
@@ -264,12 +266,16 @@ export function AdminProductEditorPage() {
           variants,
           stockQuantity: Number(form.stockQuantity) || 0,
           images,
-          primaryImageUrl: images.find((i) => i.isPrimary)?.url || images[0]?.url || '',
+          primaryImageUrl: (() => {
+            const primaryImg = images.find((i) => i.isPrimary) || images[0];
+            return primaryImg?.isPrivateDraft ? '' : primaryImg?.url || '';
+          })(),
           isPublished: effectivePublished,
           isFeatured: form.isFeatured,
           isNewArrival: form.isNewArrival,
           isTrending: form.isTrending,
           isArchived: form.isArchived,
+          visiblePages: form.visiblePages,
         },
         { existingId: id, previousSlug }
       );
@@ -376,6 +382,7 @@ export function AdminProductEditorPage() {
             isNewArrival: form.isNewArrival,
             isTrending: form.isTrending,
             isArchived: form.isArchived,
+            visiblePages: form.visiblePages,
           },
           { existingId: id, previousSlug }
         );
@@ -759,6 +766,46 @@ export function AdminProductEditorPage() {
                 <span>{label}</span>
               </label>
             ))}
+          </div>
+
+          <div className="border-t border-[rgba(243,237,226,0.1)] pt-4">
+            <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
+              Page Placement Assignments (optional)
+            </p>
+            <p className="m-0 mt-1 text-[12px] text-[#a69e90]">
+              Leave unchecked to display everywhere. Select specific sections to restrict where this
+              product appears.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-5">
+              {[
+                { key: 'shop', label: 'Shop / All Products' },
+                { key: 'collections', label: 'Collections' },
+                { key: 'new_arrivals', label: 'New Arrivals' },
+                { key: 'accessories', label: 'Accessories' },
+                { key: 'featured', label: 'Featured' },
+              ].map(({ key, label }) => {
+                const checked = form.visiblePages.includes(key);
+                return (
+                  <label key={key} className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] text-[#d4cec3]">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        setForm((prev) => ({
+                          ...prev,
+                          visiblePages: on
+                            ? Array.from(new Set([...prev.visiblePages, key]))
+                            : prev.visiblePages.filter((p) => p !== key),
+                        }));
+                      }}
+                      className="h-4 w-4 accent-[#d8c39a]"
+                    />
+                    <span>{label}</span>
+                  </label>
+                );
+              })}
+            </div>
           </div>
         </div>
 

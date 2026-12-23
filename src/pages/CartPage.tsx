@@ -1,6 +1,7 @@
-import { ArrowRight, ShoppingBag, Trash2 } from 'lucide-react';
+import { ArrowRight, Trash2 } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
+import { BackpackBagIcon } from '../components/Header';
 import { useStore } from '../context/StoreContext';
 import { formatInr } from '../lib/format';
 
@@ -8,7 +9,7 @@ export function CartPage() {
   const { cart, products, settings, updateCartQuantity, removeFromCart } = useStore();
 
   useEffect(() => {
-    document.title = 'Shopping Cart — FORM & FIT';
+    document.title = 'Shopping Bag — FORM & FIT';
   }, []);
 
   const enriched = useMemo(
@@ -45,14 +46,16 @@ export function CartPage() {
           Bag Review
         </p>
         <h1 className="mt-2 font-display text-[clamp(2.2rem,4vw,3.4rem)] font-normal text-[#f3ede2]">
-          Your Cart
+          Your Bag
         </h1>
 
         {enriched.length === 0 ? (
           <div className="mt-10 border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] px-6 py-16 text-center">
-            <ShoppingBag size={30} strokeWidth={1.4} className="mx-auto text-[#d8c39a]" />
+            <span className="inline-flex text-[#d8c39a]">
+              <BackpackBagIcon size={30} />
+            </span>
             <h2 className="mt-4 font-display text-[26px] font-normal text-[#f3ede2]">
-              Your cart is empty
+              Your bag is empty
             </h2>
             <p className="mt-2 text-[14px] text-[#a69e90]">
               Explore published FORM &amp; FIT pieces to add them to your bag.

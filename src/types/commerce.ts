@@ -137,6 +137,7 @@ export interface ProductRecord {
   isTrending: boolean;
   isArchived: boolean;
   isSeedDraft?: boolean;
+  visiblePages?: string[];
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -226,6 +227,8 @@ export interface OrderRecord {
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
   customerNote?: string;
+  alterationNote?: string;
+  stockRestored?: boolean;
   estimatedDeliveryText?: string;
   trackingCarrier?: string;
   trackingNumber?: string;
@@ -394,6 +397,7 @@ export interface ProductReviewRecord {
   productId: string;
   productSlug: string;
   productName: string;
+  orderId?: string;
   customerId: string;
   customerName: string;
   rating: number;
@@ -402,6 +406,46 @@ export interface ProductReviewRecord {
   verifiedPurchase: boolean;
   status: 'visible' | 'hidden' | 'flagged';
   adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RunwayModelItem {
+  pinNumber: number;
+  productId?: string;
+  productSlug?: string;
+  name: string;
+  category: string;
+  image: string;
+  description?: string;
+  isNew?: boolean;
+  outOfStock?: boolean;
+}
+
+export interface RunwayModelRecord {
+  id: string;
+  number: string;
+  name: string;
+  alt: string;
+  modelImageUrl: string;
+  modelImageStoragePath?: string;
+  editorialNote?: string;
+  sortOrder: number;
+  items: RunwayModelItem[];
+  isPublished: boolean;
+  isArchived: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface NavigationItemRecord {
+  id: string;
+  label: string;
+  href: string;
+  to: string;
+  isRoute: boolean;
+  sortOrder: number;
+  isVisible: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

@@ -1,8 +1,9 @@
-import { ArrowRight, ShoppingBag, Trash2, X } from 'lucide-react';
+import { ArrowRight, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
 import { formatInr } from '../lib/format';
+import { BackpackBagIcon } from './Header';
 
 export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { cart, products, settings, updateCartQuantity, removeFromCart } = useStore();
@@ -64,7 +65,9 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[rgba(243,237,226,0.12)] px-6 py-5">
           <div className="flex items-center gap-2.5">
-            <ShoppingBag size={18} strokeWidth={1.6} className="text-[#d8c39a]" />
+            <span className="text-[#d8c39a]">
+              <BackpackBagIcon size={19} />
+            </span>
             <h2 className="m-0 font-display text-[24px] font-normal text-[#f3ede2]">
               Your Bag
             </h2>
@@ -75,7 +78,7 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close shopping bag"
+            aria-label="Close bag"
             className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[rgba(243,237,226,0.2)] bg-transparent text-[#f3ede2] hover:border-[#d8c39a] hover:text-[#d8c39a]"
           >
             <X size={16} />
@@ -86,7 +89,9 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {enriched.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
-              <ShoppingBag size={32} strokeWidth={1.3} className="text-[#d8c39a]/80" />
+              <span className="text-[#d8c39a]/80">
+                <BackpackBagIcon size={32} />
+              </span>
               <p className="mt-4 font-display text-[22px] text-[#f3ede2]">Your bag is empty</p>
               <p className="mt-1.5 max-w-[260px] text-[13px] text-[#a69e90]">
                 Explore published FORM &amp; FIT pieces and add your preferred sizes.

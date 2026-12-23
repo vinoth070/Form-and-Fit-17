@@ -173,7 +173,7 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['slug', 'name', 'categoryId', 'categorySlug', 'categoryName', 'productType', 'priceInr', 'stockQuantity', 'stockStatus', 'isPublished', 'isFeatured', 'isNewArrival', 'isTrending', 'isArchived', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['slug', 'name', 'shortDescription', 'fullDescription', 'categoryId', 'categorySlug', 'categoryName', 'productType', 'styleTags', 'fabric', 'fit', 'color', 'colors', 'careInstructions', 'priceInr', 'compareAtPriceInr', 'sku', 'variants', 'stockQuantity', 'stockStatus', 'images', 'primaryImageUrl', 'isPublished', 'isFeatured', 'isNewArrival', 'isTrending', 'isArchived', 'isSeedDraft', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'name', 'shortDescription', 'fullDescription', 'categoryId', 'categorySlug', 'categoryName', 'productType', 'styleTags', 'fabric', 'fit', 'color', 'colors', 'careInstructions', 'priceInr', 'compareAtPriceInr', 'sku', 'variants', 'stockQuantity', 'stockStatus', 'images', 'primaryImageUrl', 'isPublished', 'isFeatured', 'isNewArrival', 'isTrending', 'isArchived', 'isSeedDraft', 'visiblePages', 'createdBy', 'createdAt', 'updatedAt']) &&
         isStr(data.slug, 1, 140) &&
         data.slug.matches('^[a-z0-9\\-]+$') &&
         isStr(data.name, 2, 140) &&
@@ -187,6 +187,7 @@ service cloud.firestore {
         (!( 'colors' in data) || (data.colors is list && data.colors.size() <= 12 && (data.colors.size() == 0 || data.colors[0] is string))) &&
         (!( 'variants' in data) || (data.variants is list && data.variants.size() <= 24)) &&
         (!( 'images' in data) || (data.images is list && data.images.size() <= 12)) &&
+        (!( 'visiblePages' in data) || (data.visiblePages is list && data.visiblePages.size() <= 12)) &&
         isOptStr(data, 'fabric', 120) &&
         isOptStr(data, 'fit', 80) &&
         isOptStr(data, 'color', 80) &&
@@ -227,7 +228,7 @@ service cloud.firestore {
 
     function isValidOrder(data) {
       return data.keys().hasAll(['publicOrderNumber', 'idempotencyKey', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'shippingAddress', 'items', 'subtotalInr', 'shippingFeeInr', 'discountInr', 'totalInr', 'currency', 'paymentMethod', 'paymentStatus', 'orderStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['publicOrderNumber', 'idempotencyKey', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'shippingAddress', 'items', 'subtotalInr', 'shippingFeeInr', 'discountInr', 'couponCode', 'totalInr', 'currency', 'paymentMethod', 'paymentStatus', 'orderStatus', 'customerNote', 'estimatedDeliveryText', 'trackingCarrier', 'trackingNumber', 'adminNote', 'rejectionReason', 'cancelReason', 'latestUtr', 'hasDuplicateUtr', 'hasAmountMismatch', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['publicOrderNumber', 'idempotencyKey', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'shippingAddress', 'items', 'subtotalInr', 'shippingFeeInr', 'discountInr', 'couponCode', 'totalInr', 'currency', 'paymentMethod', 'paymentStatus', 'orderStatus', 'customerNote', 'alterationNote', 'stockRestored', 'estimatedDeliveryText', 'trackingCarrier', 'trackingNumber', 'adminNote', 'rejectionReason', 'cancelReason', 'latestUtr', 'hasDuplicateUtr', 'hasAmountMismatch', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt']) &&
         isStr(data.publicOrderNumber, 6, 32) &&
         isStr(data.idempotencyKey, 8, 128) &&
         isStr(data.customerId, 1, 128) &&
@@ -248,6 +249,8 @@ service cloud.firestore {
         data.paymentStatus in ['not_started', 'instructions_shown', 'pending_review', 'reference_submitted', 'under_review', 'verified', 'rejected', 'refund_pending', 'refunded'] &&
         data.orderStatus in ['placed', 'accepted', 'preparing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled'] &&
         isOptStr(data, 'customerNote', 500) &&
+        isOptStr(data, 'alterationNote', 600) &&
+        isOptBool(data, 'stockRestored') &&
         isOptStr(data, 'estimatedDeliveryText', 160) &&
         isOptStr(data, 'trackingCarrier', 80) &&
         isOptStr(data, 'trackingNumber', 80) &&
@@ -324,7 +327,7 @@ service cloud.firestore {
         data.keys().hasOnly(['bucket', 'storagePath', 'publicUrl', 'ownerType', 'ownerId', 'fileName', 'fileSizeBytes', 'mimeType', 'uploadedBy', 'createdAt']) &&
         isStr(data.bucket, 1, 120) &&
         isStr(data.storagePath, 1, 400) &&
-        isStr(data.publicUrl, 1, 1000) &&
+        ((data.bucket == 'form-fit-private-drafts' && data.publicUrl == '') || (data.bucket != 'form-fit-private-drafts' && isStr(data.publicUrl, 1, 1000))) &&
         data.ownerType in ['product', 'qr', 'category', 'banner', 'seed', 'other'] &&
         isOptStr(data, 'ownerId', 128) &&
         isStr(data.fileName, 1, 200) &&
@@ -471,11 +474,21 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && isValidProduct(incoming()) &&
-        canManageCatalogue() &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['slug', 'name', 'shortDescription', 'fullDescription', 'categoryId', 'categorySlug', 'categoryName', 'productType', 'styleTags', 'fabric', 'fit', 'color', 'colors', 'careInstructions', 'priceInr', 'compareAtPriceInr', 'sku', 'variants', 'stockQuantity', 'stockStatus', 'images', 'primaryImageUrl', 'isPublished', 'isFeatured', 'isNewArrival', 'isTrending', 'isArchived', 'isSeedDraft', 'updatedAt']);
+        incoming().updatedAt == request.time && (
+          (canManageCatalogue() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['slug', 'name', 'shortDescription', 'fullDescription', 'categoryId', 'categorySlug', 'categoryName', 'productType', 'styleTags', 'fabric', 'fit', 'color', 'colors', 'careInstructions', 'priceInr', 'compareAtPriceInr', 'sku', 'variants', 'stockQuantity', 'stockStatus', 'images', 'primaryImageUrl', 'isPublished', 'isFeatured', 'isNewArrival', 'isTrending', 'isArchived', 'isSeedDraft', 'visiblePages', 'updatedAt'])) ||
+          (canManageOrders() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['variants', 'stockQuantity', 'stockStatus', 'updatedAt'])) ||
+          (isSignedIn() &&
+            existing().isPublished == true &&
+            existing().isArchived == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['variants', 'stockQuantity', 'stockStatus', 'updatedAt']) &&
+            incoming().stockQuantity >= 0 &&
+            incoming().stockQuantity < existing().stockQuantity &&
+            (existing().stockQuantity - incoming().stockQuantity) <= 40)
+        );
       allow delete: if isValidId(productId) && isAdminOrOwner();
     }
 
@@ -512,6 +525,7 @@ service cloud.firestore {
         !('adminNote' in incoming()) &&
         !('trackingCarrier' in incoming()) &&
         !('trackingNumber' in incoming()) &&
+        !('stockRestored' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(orderId) && isSignedIn() && isValidOrder(incoming()) &&
@@ -526,9 +540,9 @@ service cloud.firestore {
         incoming().currency == existing().currency &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Order Staff can update payment/order statuses, delivery estimate, tracking, notes
+          // Order Staff can update payment/order statuses, delivery estimate, tracking, notes, stockRestored
           (canManageOrders() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'estimatedDeliveryText', 'trackingCarrier', 'trackingNumber', 'adminNote', 'rejectionReason', 'cancelReason', 'verifiedBy', 'verifiedAt', 'hasDuplicateUtr', 'hasAmountMismatch', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'estimatedDeliveryText', 'trackingCarrier', 'trackingNumber', 'adminNote', 'rejectionReason', 'cancelReason', 'verifiedBy', 'verifiedAt', 'hasDuplicateUtr', 'hasAmountMismatch', 'stockRestored', 'updatedAt'])) ||
           // Customer can ONLY submit a UPI UTR reference (never verify) or update customerNote
           (existing().customerId == request.auth.uid &&
             existing().paymentStatus in ['not_started', 'instructions_shown', 'rejected'] &&
@@ -676,13 +690,20 @@ service cloud.firestore {
       allow delete: if isValidId(ticketId) && isAdminOrOwner();
     }
 
-    // Product Ratings & Reviews (Public read when visible; deterministic ID prevents duplicate reviews per user/product)
+    // Product Ratings & Reviews (Verified delivered orders ONLY; deterministic ID prevents duplicate reviews per user/product)
     match /productReviews/{reviewId} {
       allow get: if isValidId(reviewId) && (existing().status == 'visible' || isAnyStaff());
       allow list: if existing().status == 'visible' || isAnyStaff();
       allow create: if isValidId(reviewId) && isSignedIn() &&
-        incoming().keys().hasAll(['productId', 'productSlug', 'productName', 'customerId', 'customerName', 'rating', 'comment', 'verifiedPurchase', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['productId', 'productSlug', 'productName', 'orderId', 'customerId', 'customerName', 'rating', 'comment', 'verifiedPurchase', 'status', 'createdAt', 'updatedAt']) &&
         incoming().customerId == request.auth.uid &&
+        isValidId(incoming().productId) &&
+        isValidId(incoming().orderId) &&
+        reviewId == (incoming().productId + '_' + request.auth.uid) &&
+        exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.orderStatus == 'delivered' &&
+        incoming().verifiedPurchase == true &&
         incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5 &&
         isStr(incoming().customerName, 2, 120) &&
         isStr(incoming().comment, 5, 1500) &&
@@ -695,6 +716,40 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
       allow delete: if isValidId(reviewId) && isAdminOrOwner();
+    }
+
+    // Host CMS: Runway Models (Public read ONLY when published and not archived)
+    match /runwayModels/{modelId} {
+      allow get: if isValidId(modelId) && ((existing().isPublished == true && existing().isArchived == false) || canManageCatalogue() || isAnyStaff());
+      allow list: if (existing().isPublished == true && existing().isArchived == false) || canManageCatalogue() || isAnyStaff();
+      allow create, update: if isValidId(modelId) && canManageCatalogue() &&
+        incoming().keys().hasAll(['number', 'name', 'alt', 'modelImageUrl', 'sortOrder', 'items', 'isPublished', 'isArchived', 'updatedAt']) &&
+        isStr(incoming().number, 1, 12) &&
+        isStr(incoming().name, 1, 120) &&
+        isStr(incoming().alt, 1, 240) &&
+        isStr(incoming().modelImageUrl, 1, 1000) &&
+        (incoming().sortOrder is int || incoming().sortOrder is float) &&
+        incoming().items is list && incoming().items.size() <= 12 &&
+        incoming().isPublished is bool &&
+        incoming().isArchived is bool &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(modelId) && isAdminOrOwner();
+    }
+
+    // Host CMS: Navigation Items (Public read only when visible)
+    match /navigationItems/{itemId} {
+      allow get: if isValidId(itemId) && (existing().isVisible == true || isAdminOrOwner() || canManageCatalogue());
+      allow list: if existing().isVisible == true || isAdminOrOwner() || canManageCatalogue();
+      allow create, update: if isValidId(itemId) && isAdminOrOwner() &&
+        incoming().keys().hasAll(['label', 'href', 'to', 'isRoute', 'sortOrder', 'isVisible', 'updatedAt']) &&
+        isStr(incoming().label, 1, 60) &&
+        isStr(incoming().href, 1, 240) &&
+        isStr(incoming().to, 1, 240) &&
+        incoming().isRoute is bool &&
+        (incoming().sortOrder is int || incoming().sortOrder is float) &&
+        incoming().isVisible is bool &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(itemId) && isAdminOrOwner();
     }
 
     // Startup connection check path

@@ -1,11 +1,12 @@
-import { Check, Copy, Heart, Ruler, Share2, ShoppingBag } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Copy, Heart, Ruler, Share2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { WhatsAppGlyph } from '../components/Header';
+import { BackpackBagIcon, WhatsAppGlyph } from '../components/Header';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReviewsSection } from '../components/ProductReviewsSection';
 import { useStore } from '../context/StoreContext';
 import { fetchProductBySlug } from '../lib/firestoreService';
+import { flyImageToTarget } from '../lib/flyToTarget';
 import { buildWhatsAppLink, formatInr } from '../lib/format';
 import type { ProductRecord } from '../types/commerce';
 import type { SizeGuideTab } from '../components/SizeFitGuideModal';
@@ -39,11 +40,15 @@ export function ProductDetailPage({
   const [product, setProduct] = useState<ProductRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
+  const [slideDir, setSlideDir] = useState<'next' | 'prev'>('next');
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [selectedColor, setSelectedColor] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const mainImageRef = useRef<HTMLImageElement | null>(null);
+  const dragStartXRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -102,6 +107,20 @@ export function ProductDetailPage({
       return [{ url: product.primaryImageUrl, storagePath: product.primaryImageUrl, alt: product.name, isPrimary: true, sortOrder: 0 }];
     }
     return [];
+  }, [product]);
+
+  const goToImage = (nextIdx: number, dir?: 'next' | 'prev') => {
+    if (images.length <= 1) return;
+    const wrapped = ((nextIdx % images.length) + images.length) % images.length;
+    setSlideDir(dir || (nextIdx >= selectedImageIdx ? 'next' : 'prev'));
+    setSelectedImageIdx(wrapped);
+  };
+
+  const sortedVariants = useMemo(() => {
+    const raw = product?.variants || [];
+    const inStock = raw.filter((v) => v.available && v.stock > 0);
+    const outStock = raw.filter((v) => !v.available || v.stock <= 0);
+    return [...inStock, ...outStock];
   }, [product]);
 
   const activeVariant = useMemo(
@@ -168,10 +187,11 @@ export function ProductDetailPage({
       if (buyNow) {
         navigate('/checkout');
       } else {
-        setFeedback({ type: 'ok', text: `Added ${product.name} (Size ${selectedSize || 'Standard'}) to cart.` });
+        flyImageToTarget(mainImageRef.current, '[data-bag-target]');
+        setFeedback({ type: 'ok', text: `Added ${product.name} (Size ${selectedSize || 'Standard'}) to bag.` });
       }
     } catch {
-      setFeedback({ type: 'err', text: 'Unable to update cart right now. Please retry.' });
+      setFeedback({ type: 'err', text: 'Unable to update bag right now. Please retry.' });
     }
   };
 
@@ -236,20 +256,89 @@ export function ProductDetailPage({
         )}
 
         <div className="mt-8 grid grid-cols-1 gap-10 lg:grid-cols-[1.08fr_0.92fr] lg:gap-14">
-          {/* Gallery */}
+          {/* Gallery — Horizontal Swipe/Drag, Infinite Loop, 1 Bubble per Image */}
           <div>
-            <div className="relative aspect-[4/5] w-full overflow-hidden border border-[rgba(243,237,226,0.12)] bg-[#111114]">
+            <div
+              className="relative aspect-[4/5] w-full select-none overflow-hidden border border-[rgba(243,237,226,0.12)] bg-[#111114] touch-pan-y"
+              onPointerDown={(e) => {
+                if (images.length <= 1) return;
+                dragStartXRef.current = e.clientX;
+              }}
+              onPointerUp={(e) => {
+                if (dragStartXRef.current === null || images.length <= 1) return;
+                const deltaX = e.clientX - dragStartXRef.current;
+                dragStartXRef.current = null;
+                if (deltaX <= -42) goToImage(selectedImageIdx + 1, 'next');
+                else if (deltaX >= 42) goToImage(selectedImageIdx - 1, 'prev');
+              }}
+              onPointerCancel={() => {
+                dragStartXRef.current = null;
+              }}
+            >
               {images[selectedImageIdx] ? (
                 <img
+                  key={`${selectedImageIdx}-${images[selectedImageIdx].url}`}
+                  ref={mainImageRef}
                   src={images[selectedImageIdx].url}
                   alt={images[selectedImageIdx].alt || product.name}
+                  draggable={false}
                   referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
+                  className={`h-full w-full object-cover ${
+                    images.length > 1
+                      ? slideDir === 'next'
+                        ? 'ff-gallery-img-next'
+                        : 'ff-gallery-img-prev'
+                      : ''
+                  }`}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-[12px] uppercase tracking-[0.18em] text-[#7f786b]">
                   No Product Image
                 </div>
+              )}
+
+              {images.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => goToImage(selectedImageIdx - 1, 'prev')}
+                    aria-label="Previous product image"
+                    className="absolute left-3 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-[rgba(243,237,226,0.3)] bg-black/55 text-[#f3ede2] transition-colors hover:border-[#d8c39a] hover:text-[#d8c39a]"
+                  >
+                    <ChevronLeft size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToImage(selectedImageIdx + 1, 'next')}
+                    aria-label="Next product image"
+                    className="absolute right-3 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-[rgba(243,237,226,0.3)] bg-black/55 text-[#f3ede2] transition-colors hover:border-[#d8c39a] hover:text-[#d8c39a]"
+                  >
+                    <ChevronRight size={18} />
+                  </button>
+
+                  {/* Exactly 1 bubble indicator per image */}
+                  <div
+                    className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/55 px-3 py-1.5"
+                    role="tablist"
+                    aria-label="Product image indicators"
+                  >
+                    {images.map((_, i) => (
+                      <button
+                        key={`dot-${i}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selectedImageIdx === i}
+                        aria-label={`View image ${i + 1} of ${images.length}`}
+                        onClick={() => goToImage(i, i >= selectedImageIdx ? 'next' : 'prev')}
+                        className={`h-2.5 w-2.5 cursor-pointer rounded-full border-0 p-0 transition-all ${
+                          selectedImageIdx === i
+                            ? 'scale-110 bg-[#d8c39a]'
+                            : 'bg-[rgba(243,237,226,0.42)] hover:bg-[rgba(243,237,226,0.75)]'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </>
               )}
             </div>
 
@@ -259,7 +348,7 @@ export function ProductDetailPage({
                   <button
                     key={img.url + i}
                     type="button"
-                    onClick={() => setSelectedImageIdx(i)}
+                    onClick={() => goToImage(i, i >= selectedImageIdx ? 'next' : 'prev')}
                     className={`aspect-[4/5] cursor-pointer overflow-hidden border p-0 ${
                       selectedImageIdx === i
                         ? 'border-[#d8c39a]'
@@ -294,17 +383,17 @@ export function ProductDetailPage({
               )}
               <span
                 className={`border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] ${
-                  product.stockStatus === 'out_of_stock'
+                  maxStock <= 0 || product.stockStatus === 'out_of_stock'
                     ? 'border-rose-500/40 bg-rose-500/12 text-rose-300'
-                    : product.stockStatus === 'low_stock'
+                    : maxStock >= 1 && maxStock <= 5
                     ? 'border-amber-400/40 bg-amber-400/12 text-amber-200'
                     : 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
                 }`}
               >
-                {product.stockStatus === 'out_of_stock'
+                {maxStock <= 0 || product.stockStatus === 'out_of_stock'
                   ? 'Out of Stock'
-                  : product.stockStatus === 'low_stock'
-                  ? `Low Stock (${product.stockQuantity})`
+                  : maxStock >= 1 && maxStock <= 5
+                  ? `Only ${maxStock} Left`
                   : 'In Stock'}
               </span>
             </div>
@@ -341,7 +430,7 @@ export function ProductDetailPage({
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-2.5">
-                  {(product.variants || []).map((v) => {
+                  {sortedVariants.map((v) => {
                     const unavailable = !v.available || v.stock <= 0;
                     const active = selectedSize === v.size;
                     return (
@@ -367,6 +456,17 @@ export function ProductDetailPage({
                     );
                   })}
                 </div>
+                {activeVariant && (
+                  <p className="m-0 mt-2 text-[12px]">
+                    {activeVariant.stock <= 0 || !activeVariant.available ? (
+                      <span className="text-rose-300">Out of Stock</span>
+                    ) : activeVariant.stock <= 5 ? (
+                      <span className="font-medium text-amber-200">
+                        Only {activeVariant.stock} Left
+                      </span>
+                    ) : null}
+                  </p>
+                )}
               </div>
             )}
 
@@ -425,13 +525,18 @@ export function ProductDetailPage({
                 onClick={() => handleAdd(false)}
                 className="btn-outline-luxury inline-flex h-12 flex-1 cursor-pointer items-center justify-center gap-2 px-5 text-[12px] font-semibold uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <ShoppingBag size={15} />
-                <span>Add to Cart</span>
+                <BackpackBagIcon size={16} />
+                <span>Add to Bag</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => toggleWishlist(product).catch(() => {})}
+                onClick={() => {
+                  if (!saved) {
+                    flyImageToTarget(mainImageRef.current, '[data-wishlist-target]');
+                  }
+                  toggleWishlist(product).catch(() => {});
+                }}
                 aria-label={saved ? 'Remove from wishlist' : 'Add to wishlist'}
                 className={`flex h-12 w-12 cursor-pointer items-center justify-center border transition-colors ${
                   saved
@@ -464,7 +569,7 @@ export function ProductDetailPage({
                 {feedback.text}
                 {feedback.type === 'ok' && (
                   <Link to="/cart" className="ml-2 underline hover:text-[#f3ede2]">
-                    View Cart
+                    View Bag
                   </Link>
                 )}
               </p>
@@ -535,6 +640,10 @@ export function ProductDetailPage({
                   <strong className="text-[#f3ede2]">Care:</strong> {product.careInstructions}
                 </p>
               )}
+              <p className="m-0 border-l-2 border-[#d8c39a] bg-[#0f0f11] px-4 py-3 text-[12.5px] leading-relaxed text-[#d4cec3]">
+                Enjoy complimentary alterations on purchases made at Form &amp; Fit. We also offer
+                alteration services for garments purchased elsewhere.
+              </p>
               {settings.deliveryPolicy && (
                 <p className="m-0 text-[12px] text-[#a69e90]">
                   <strong className="text-[#d4cec3]">Delivery:</strong> {settings.deliveryPolicy}

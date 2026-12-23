@@ -170,7 +170,7 @@ export function OrderConfirmationPage() {
               </a>
               {order.paymentMethod === 'whatsapp' && (
                 <p className="m-0 mt-2 text-[11.5px] text-[#a69e90]">
-                  Your cart stays intact until you tap Continue on WhatsApp above.
+                  Your bag stays intact until you tap Continue on WhatsApp above.
                 </p>
               )}
 

@@ -28,6 +28,7 @@ import type { DiscoveryCategory, RunwayPiece } from './data/brand';
 import { fetchActiveAnnouncements } from './lib/firestoreService';
 import { AccountPage } from './pages/AccountPage';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
+import { AdminCmsPage } from './pages/admin/AdminCmsPage';
 import { AdminCustomersPage, AdminInventoryPage } from './pages/admin/AdminInventoryCustomers';
 import { AdminLayout } from './pages/admin/AdminLayout';
 import { AdminAnnouncementsPage, AdminCouponsPage } from './pages/admin/AdminMarketingPages';
@@ -36,6 +37,7 @@ import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
 import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
 import { AdminProductEditorPage } from './pages/admin/AdminProductEditorPage';
 import { AdminProductsPage } from './pages/admin/AdminProductsPage';
+import { AdminRunwayPage } from './pages/admin/AdminRunwayPage';
 import { AdminStoragePage } from './pages/admin/AdminStoragePage';
 import { AdminReviewsPage, AdminSupportInboxPage } from './pages/admin/AdminSupportReviews';
 import {
@@ -341,6 +343,22 @@ function AppShell() {
                 element={
                   <AdminLayout>
                     <AdminAnnouncementsPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/runway"
+                element={
+                  <AdminLayout>
+                    <AdminRunwayPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/cms"
+                element={
+                  <AdminLayout>
+                    <AdminCmsPage />
                   </AdminLayout>
                 }
               />

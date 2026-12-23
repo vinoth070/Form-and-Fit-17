@@ -1,8 +1,14 @@
 import { CheckCircle2, HelpCircle, MessageSquare } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { WhatsAppGlyph } from '../components/Header';
 import { useStore } from '../context/StoreContext';
 import { fetchMySupportTickets, submitSupportTicket } from '../lib/firestoreService';
-import { formatDateTime, isValidEmail, isValidIndianPhone } from '../lib/format';
+import {
+  buildWhatsAppLink,
+  formatDateTime,
+  isValidEmail,
+  isValidIndianPhone,
+} from '../lib/format';
 import type { SupportTicketCategory, SupportTicketRecord } from '../types/commerce';
 
 const CATEGORIES: Array<{ value: SupportTicketCategory; label: string }> = [
@@ -16,7 +22,7 @@ const CATEGORIES: Array<{ value: SupportTicketCategory; label: string }> = [
 ];
 
 export function HelpPage() {
-  const { user, profile } = useStore();
+  const { user, profile, settings } = useStore();
   const [form, setForm] = useState({
     customerName: '',
     email: '',
@@ -180,6 +186,31 @@ export function HelpPage() {
           </form>
 
           <aside className="space-y-4">
+            <div className="border border-[rgba(37,211,102,0.35)] bg-[#0f0f11] p-6">
+              <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#25D366]">
+                Instant Assistance
+              </p>
+              <h3 className="m-0 mt-1 font-display text-[22px] font-normal text-[#f3ede2]">
+                Chat on WhatsApp
+              </h3>
+              <p className="m-0 mt-2 text-[12.5px] leading-relaxed text-[#a69e90]">
+                Need quick help with sizing, alterations, order tracking, or payment verification?
+                Message our Tiruppur store team directly.
+              </p>
+              <a
+                href={buildWhatsAppLink(
+                  settings.whatsappNumber,
+                  'Hello FORM & FIT, I need assistance with an order / product enquiry.'
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-whatsapp mt-4 inline-flex h-11 w-full items-center justify-center gap-2 text-[11.5px] font-semibold uppercase tracking-[0.12em] no-underline"
+              >
+                <WhatsAppGlyph size={16} />
+                <span>Contact on WhatsApp</span>
+              </a>
+            </div>
+
             <div className="border border-[rgba(216,195,154,0.28)] bg-[#0f0f11] p-6">
               <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#d8c39a]">
                 <MessageSquare size={14} />

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-export type LightingPreset = 'obsidian' | 'champagne' | 'atelier';
+export type LightingPreset = 'obsidian';
 
 export interface RunwayBackdropController {
   setTargetAngle: (angleRad: number) => void;
@@ -25,6 +25,8 @@ const PRESET_CONFIG: Record<
     hemiIntensity: number;
     rimColor: number;
     rimIntensity: number;
+    coolRimColor: number;
+    coolRimIntensity: number;
     ringColor: number;
     ringEmissive: number;
     ringEmissiveIntensity: number;
@@ -41,43 +43,13 @@ const PRESET_CONFIG: Record<
     hemiGround: 0x1a1612,
     hemiIntensity: 0.65,
     rimColor: 0xd9c2a0,
-    rimIntensity: 1.5,
+    rimIntensity: 1.65,
+    coolRimColor: 0x9fb5cc,
+    coolRimIntensity: 0.72,
     ringColor: 0xcab086,
     ringEmissive: 0xb89660,
-    ringEmissiveIntensity: 0.45,
-    exposure: 1.05,
-  },
-  champagne: {
-    bg: 0x12100e,
-    fog: 0x12100e,
-    fogDensity: 0.048,
-    keyColor: 0xffdeb0,
-    keyIntensity: 2.85,
-    hemiSky: 0xb8a894,
-    hemiGround: 0x241d15,
-    hemiIntensity: 0.85,
-    rimColor: 0xeed7b3,
-    rimIntensity: 1.85,
-    ringColor: 0xe2c99e,
-    ringEmissive: 0xd4b072,
-    ringEmissiveIntensity: 0.72,
-    exposure: 1.15,
-  },
-  atelier: {
-    bg: 0x0d0f12,
-    fog: 0x0d0f12,
-    fogDensity: 0.052,
-    keyColor: 0xf4eee4,
-    keyIntensity: 2.55,
-    hemiSky: 0x99adc4,
-    hemiGround: 0x191a1d,
-    hemiIntensity: 0.8,
-    rimColor: 0xc7d2de,
-    rimIntensity: 1.65,
-    ringColor: 0xc7baa4,
-    ringEmissive: 0x8f826e,
-    ringEmissiveIntensity: 0.35,
-    exposure: 1.1,
+    ringEmissiveIntensity: 0.48,
+    exposure: 1.06,
   },
 };
 
@@ -266,6 +238,11 @@ export function mountRunwayBackdropScene(
   rimLight.position.set(-5.5, 5.5, -6.5);
   scene.add(rimLight);
 
+  // Subtle cool-slate opposite studio back-rim for crisp silhouette edge separation
+  const coolRimLight = new THREE.DirectionalLight(cfg0.coolRimColor, cfg0.coolRimIntensity);
+  coolRimLight.position.set(6.2, 4.4, -5.8);
+  scene.add(coolRimLight);
+
   // Procedural textures
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
   const floorTextures = createRadialFloorTextures(maxAniso);
@@ -416,6 +393,99 @@ export function mountRunwayBackdropScene(
   const backArchGeo = track(new THREE.TubeGeometry(backArchCurve, 56, 0.12, 12, false));
   const backArch = new THREE.Mesh(backArchGeo, darkColumnMat);
   atelierGroup.add(backArch);
+
+  // 8b. Custom GLSL studio rim-lighting arch aura shader (soft warm-champagne + cool-slate falloff)
+  const rimAuraUniforms = {
+    uTime: { value: 0 },
+    uWarmColor: { value: new THREE.Color(0xd9c2a0) },
+    uCoolColor: { value: new THREE.Color(0x8ea4be) },
+    uIntensity: { value: isSoftwareGl ? 0.24 : 0.32 },
+  };
+  const rimAuraMat = new THREE.ShaderMaterial({
+    uniforms: rimAuraUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalView = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uWarmColor;
+      uniform vec3 uCoolColor;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        // Grazing Fresnel edge accent + soft radial arch halo
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormalView), normalize(vViewDir))), 2.1);
+        float centerDist = abs(vUv.x - 0.5) * 2.0;
+        float arcEnv = smoothstep(1.0, 0.08, centerDist);
+        float band = 0.5 + 0.5 * sin(vUv.x * 6.28318 + uTime * 0.28);
+        vec3 tint = mix(uWarmColor, uCoolColor, smoothstep(0.15, 0.92, vUv.x) * 0.45);
+        float pulse = 0.9 + 0.1 * sin(uTime * 0.65);
+        float alpha = (0.35 + 0.65 * fresnel) * arcEnv * (0.72 + 0.28 * band) * pulse * uIntensity;
+        gl_FragColor = vec4(tint * (0.85 + 0.35 * fresnel), alpha);
+      }
+    `,
+  });
+  const rimAuraGeo = track(new THREE.TubeGeometry(archCurve, 64, 0.36, 14, false));
+  const rimAuraMesh = new THREE.Mesh(rimAuraGeo, rimAuraMat);
+  rimAuraMesh.position.z = -0.18;
+  atelierGroup.add(rimAuraMesh);
+
+  // 8c. Custom GLSL studio floor rim-wash shader encircling the obsidian dais
+  const floorRimUniforms = {
+    uTime: { value: 0 },
+    uWarmColor: { value: new THREE.Color(0xd8c39a) },
+    uCoolColor: { value: new THREE.Color(0x7c93ad) },
+  };
+  const floorRimMat = new THREE.ShaderMaterial({
+    uniforms: floorRimUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uWarmColor;
+      uniform vec3 uCoolColor;
+      varying vec2 vUv;
+      void main() {
+        vec2 centered = (vUv - 0.5) * 2.0;
+        float dist = length(centered);
+        // Tight soft grazing ring along dais perimeter + delicate back wash
+        float rimRing = exp(-pow((dist - 0.72) * 8.5, 2.0));
+        float backBias = smoothstep(0.35, -0.85, centered.y);
+        float angleSweep = 0.75 + 0.25 * cos(atan(centered.y, centered.x) + uTime * 0.18);
+        vec3 col = mix(uWarmColor, uCoolColor, smoothstep(-0.6, 0.65, centered.x) * 0.38);
+        float alpha = rimRing * (0.14 + 0.22 * backBias) * angleSweep;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  const floorRimGeo = track(new THREE.PlaneGeometry(14.8, 14.8));
+  const floorRimMesh = new THREE.Mesh(floorRimGeo, floorRimMat);
+  floorRimMesh.rotation.x = -Math.PI / 2;
+  floorRimMesh.position.y = -0.31;
+  atelierGroup.add(floorRimMesh);
 
   // 9. Fluted architectural backdrop columns via InstancedMesh
   const colCount = 7;
@@ -597,6 +667,8 @@ export function mountRunwayBackdropScene(
 
     if (!reducedMotion) {
       updateMotes(elapsed);
+      rimAuraUniforms.uTime.value = elapsed;
+      floorRimUniforms.uTime.value = elapsed;
     }
 
     renderer.render(scene, camera);
@@ -688,6 +760,8 @@ export function mountRunwayBackdropScene(
       darkColumnMat.dispose();
       shadowMat.dispose();
       moteMat.dispose();
+      rimAuraMat.dispose();
+      floorRimMat.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);

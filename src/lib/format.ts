@@ -102,11 +102,24 @@ export function buildWhatsAppLink(whatsappDigits: string, message: string): stri
   return `https://wa.me/${cleanDigits}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildOrderWhatsAppMessage(order: OrderRecord): string {
+export function buildOrderWhatsAppMessage(order: OrderRecord, baseOrigin?: string): string {
+  const origin = (
+    baseOrigin !== undefined
+      ? baseOrigin
+      : typeof window !== 'undefined'
+      ? window.location.origin
+      : ''
+  ).replace(/\/+$/, '');
+
   const lines = order.items.map((item) => {
     const variantParts = [`Size: ${item.size}`];
     if (item.color) variantParts.push(`Variant: ${item.color}`);
-    return `• ${item.name} (${variantParts.join(', ')}) — Qty ${item.quantity} × ${formatInr(item.unitPriceInr)} = ${formatInr(item.lineTotalInr)}`;
+    const baseLine = `• ${item.name} (${variantParts.join(', ')}) — Qty ${item.quantity} × ${formatInr(item.unitPriceInr)} = ${formatInr(item.lineTotalInr)}`;
+    const safeSlug = (item.slug || '').trim();
+    if (origin && safeSlug && /^[a-z0-9-]+$/i.test(safeSlug)) {
+      return `${baseLine}\n  Link: ${origin}/product/${safeSlug}`;
+    }
+    return baseLine;
   });
 
   const summaryLines = [

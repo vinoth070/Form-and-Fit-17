@@ -1,4 +1,4 @@
-import { ArrowLeft, Truck } from 'lucide-react';
+import { ArrowLeft, Check, Truck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { WhatsAppGlyph } from '../components/Header';
@@ -15,7 +15,24 @@ import {
   paymentStatusColor,
   safeTimestampMs,
 } from '../lib/format';
-import type { OrderRecord, OrderTimelineEvent } from '../types/commerce';
+import type { OrderRecord, OrderStatus, OrderTimelineEvent } from '../types/commerce';
+
+const PROGRESS_STAGES: Array<{ key: string; label: string }> = [
+  { key: 'placed', label: 'Placed' },
+  { key: 'accepted', label: 'Accepted' },
+  { key: 'preparing', label: 'Preparing' },
+  { key: 'shipped', label: 'Shipped / Out for Delivery' },
+  { key: 'delivered', label: 'DELIVERED' },
+];
+
+function getStageIndex(status: OrderStatus): number {
+  if (status === 'placed') return 0;
+  if (status === 'accepted') return 1;
+  if (status === 'preparing') return 2;
+  if (status === 'shipped' || status === 'out_for_delivery') return 3;
+  if (status === 'delivered') return 4;
+  return -1;
+}
 
 export function OrderDetailCustomerPage() {
   const { publicOrderNumber } = useParams<{ publicOrderNumber: string }>();
@@ -80,6 +97,39 @@ export function OrderDetailCustomerPage() {
           </div>
         </div>
 
+        {/* 4+1 Stage Progress Tracker */}
+        {order.orderStatus !== 'cancelled' && (
+          <div className="mt-6 border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] px-5 py-6">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+              {PROGRESS_STAGES.map((stage, idx) => {
+                const activeIdx = getStageIndex(order.orderStatus);
+                const done = activeIdx >= idx;
+                const current = activeIdx === idx;
+                return (
+                  <div key={stage.key} className="relative flex flex-1 items-center gap-3 sm:flex-col sm:text-center">
+                    <div
+                      className={`z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold transition-colors ${
+                        done
+                          ? 'border-[#d8c39a] bg-[#d8c39a] text-[#0b0b0c]'
+                          : 'border-[rgba(243,237,226,0.24)] bg-[#141418] text-[#7f786b]'
+                      } ${current ? 'ring-2 ring-[#d8c39a]/35 ring-offset-2 ring-offset-[#0f0f11]' : ''}`}
+                    >
+                      {done ? <Check size={14} strokeWidth={2.5} /> : idx + 1}
+                    </div>
+                    <span
+                      className={`text-[11px] uppercase tracking-[0.12em] ${
+                        done ? 'font-semibold text-[#f3ede2]' : 'text-[#7f786b]'
+                      }`}
+                    >
+                      {stage.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border border-[rgba(216,195,154,0.28)] bg-[#0f0f11] p-5">
           <div className="flex items-start gap-3">
             <Truck size={18} className="mt-0.5 text-[#d8c39a]" />
@@ -92,6 +142,11 @@ export function OrderDetailCustomerPage() {
               {order.trackingNumber && (
                 <p className="m-0 mt-1 text-[12px] text-[#a69e90]">
                   Tracking: {order.trackingCarrier ? `${order.trackingCarrier} — ` : ''}{order.trackingNumber}
+                </p>
+              )}
+              {order.alterationNote && (
+                <p className="m-0 mt-1.5 border-l-2 border-[#d8c39a] pl-2.5 text-[12px] text-[#d4cec3]">
+                  <strong className="text-[#d8c39a]">Alteration Request:</strong> {order.alterationNote}
                 </p>
               )}
               {order.rejectionReason && order.paymentStatus === 'rejected' && (
@@ -134,11 +189,21 @@ export function OrderDetailCustomerPage() {
             <h2 className="m-0 font-display text-[22px] font-normal text-[#f3ede2]">Items</h2>
             <ul className="mt-4 space-y-3 border-b border-[rgba(243,237,226,0.1)] pb-4">
               {order.items.map((item, idx) => (
-                <li key={idx} className="flex justify-between gap-2 text-[13px]">
-                  <span className="text-[#f3ede2]">
-                    {item.name} ({item.size}) × {item.quantity}
-                  </span>
-                  <span className="tabular-nums text-[#f3ede2]">{formatInr(item.lineTotalInr)}</span>
+                <li key={idx} className="space-y-1 text-[13px]">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[#f3ede2]">
+                      {item.name} ({item.size}) × {item.quantity}
+                    </span>
+                    <span className="tabular-nums text-[#f3ede2]">{formatInr(item.lineTotalInr)}</span>
+                  </div>
+                  {order.orderStatus === 'delivered' && item.slug && (
+                    <Link
+                      to={`/products/${item.slug}`}
+                      className="inline-block text-[11px] uppercase tracking-[0.1em] text-[#d8c39a] hover:underline"
+                    >
+                      Write a Review →
+                    </Link>
+                  )}
                 </li>
               ))}
             </ul>

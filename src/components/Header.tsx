@@ -1,11 +1,19 @@
-import { Heart, MapPin, Menu, Shield, ShoppingBag, User, X } from 'lucide-react';
+import { Heart, MapPin, Menu, Shield, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
 import { BRAND } from '../data/brand';
+import { fetchVisibleNavigationItems } from '../lib/firestoreService';
 import { BagDrawer } from './BagDrawer';
 
-const NAV_ITEMS = [
+interface HeaderNavItem {
+  label: string;
+  href: string;
+  to: string;
+  isRoute?: boolean;
+}
+
+const DEFAULT_NAV_ITEMS: HeaderNavItem[] = [
   { label: 'Home', href: '#home', to: '/' },
   { label: 'Runway', href: '#runway', to: '/#runway' },
   { label: 'Shop', href: '/collections', to: '/collections', isRoute: true },
@@ -15,6 +23,33 @@ const NAV_ITEMS = [
   { label: 'Visit Store', href: '#visit', to: '/#visit' },
   { label: 'Contact', href: '#contact', to: '/#contact' },
 ];
+
+export function BackpackBagIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {/* Top grab handle */}
+      <path d="M9.5 6V4.6a2.5 2.5 0 0 1 5 0V6" />
+      {/* Backpack main shell */}
+      <path d="M6 10.5C6 7.8 8.2 6 12 6s6 1.8 6 4.5v8.2a2.3 2.3 0 0 1-2.3 2.3H8.3A2.3 2.3 0 0 1 6 18.7v-8.2z" />
+      {/* Front zipper pocket */}
+      <path d="M8.5 14h7v4a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-4z" />
+      <path d="M10.2 14h3.6" stroke="#d8c39a" strokeWidth="1.4" />
+      {/* Side strap hints */}
+      <path d="M6 11.5H4.8a1 1 0 0 0-1 1v4.2a1 1 0 0 0 1 1H6" />
+      <path d="M18 11.5h1.2a1 1 0 0 1 1 1v4.2a1 1 0 0 1-1 1H18" />
+    </svg>
+  );
+}
 
 export function WhatsAppGlyph({ size = 16 }: { size?: number }) {
   return (
@@ -53,6 +88,27 @@ export function Header() {
   const [bagOpen, setBagOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [activeHref, setActiveHref] = useState('#runway');
+  const [navItems, setNavItems] = useState<HeaderNavItem[]>(DEFAULT_NAV_ITEMS);
+
+  useEffect(() => {
+    let active = true;
+    fetchVisibleNavigationItems()
+      .then((list) => {
+        if (!active || list.length === 0) return;
+        setNavItems(
+          list.map((item) => ({
+            label: item.label,
+            href: item.href,
+            to: item.to,
+            isRoute: item.isRoute,
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onScroll = () => {
@@ -69,7 +125,8 @@ export function Header() {
       setActiveHref(location.pathname.startsWith('/collections') ? '/collections' : '');
       return;
     }
-    const ids = NAV_ITEMS.filter((i) => !i.isRoute)
+    const ids = navItems
+      .filter((i) => !i.isRoute)
       .map((item) => item.href.replace('#', ''))
       .filter((id) => id !== 'home');
     const sections = ids
@@ -91,7 +148,7 @@ export function Header() {
 
     sections.forEach((sec) => io.observe(sec));
     return () => io.disconnect();
-  }, [isHome, location.pathname]);
+  }, [isHome, location.pathname, navItems]);
 
   return (
     <>
@@ -121,10 +178,10 @@ export function Header() {
         </Link>
 
         <nav aria-label="Main navigation">
-          {NAV_ITEMS.map((item) =>
+          {navItems.map((item) =>
             item.isRoute || !isHome ? (
               <Link
-                key={item.href}
+                key={item.href + item.label}
                 to={item.to}
                 aria-current={
                   (item.isRoute && location.pathname.startsWith('/collections')) ||
@@ -138,7 +195,7 @@ export function Header() {
               </Link>
             ) : (
               <a
-                key={item.href}
+                key={item.href + item.label}
                 href={item.href}
                 aria-current={activeHref === item.href ? 'page' : undefined}
                 onClick={() => setActiveHref(item.href)}
@@ -152,6 +209,7 @@ export function Header() {
         <div className="header-actions" aria-label="Shopping and account links">
           <Link
             to="/wishlist"
+            data-wishlist-target
             className="header-icon-link relative"
             aria-label={`Wishlist (${wishlistCount})`}
             title="Wishlist"
@@ -165,12 +223,13 @@ export function Header() {
           </Link>
           <button
             type="button"
+            data-bag-target
             onClick={() => setBagOpen(true)}
             className="header-icon-link relative cursor-pointer"
-            aria-label={`Shopping bag (${cartCount})`}
-            title="Shopping Bag"
+            aria-label={`Bag (${cartCount})`}
+            title="Bag"
           >
-            <ShoppingBag size={16} strokeWidth={1.7} />
+            <BackpackBagIcon size={17} />
             {cartCount > 0 && (
               <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#d8c39a] px-1 text-[9px] font-bold text-[#0b0b0c] tabular-nums">
                 {cartCount}
@@ -215,9 +274,9 @@ export function Header() {
           aria-label="Mobile navigation"
         >
           <nav className="flex flex-col">
-            {NAV_ITEMS.map((item) => (
+            {navItems.map((item) => (
               <Link
-                key={item.href}
+                key={item.href + item.label}
                 to={item.to}
                 onClick={() => setMenuOpen(false)}
                 className="flex min-h-[44px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium tracking-[0.05em] text-[#f3ede2] last:border-b-0 hover:text-[#d8c39a]"
@@ -230,7 +289,7 @@ export function Header() {
               onClick={() => setMenuOpen(false)}
               className="flex min-h-[44px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#d8c39a]"
             >
-              <span>Cart ({cartCount})</span>
+              <span>Bag ({cartCount})</span>
             </Link>
             <Link
               to="/wishlist"

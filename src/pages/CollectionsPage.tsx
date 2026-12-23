@@ -57,6 +57,15 @@ export function CollectionsPage() {
 
   const filteredProducts = useMemo(() => {
     let list = [...products];
+    // Respect per-product visiblePages when explicitly assigned; empty/undefined stays visible everywhere.
+    list = list.filter((p) => {
+      const vp = p.visiblePages;
+      if (!Array.isArray(vp) || vp.length === 0) return true;
+      if (specialFilter === 'new') return vp.includes('new_arrivals') || vp.includes('shop');
+      if (specialFilter === 'featured') return vp.includes('featured') || vp.includes('shop');
+      if (categorySlug) return vp.includes('collections') || vp.includes('shop') || (categorySlug.includes('accessor') && vp.includes('accessories'));
+      return vp.includes('shop') || vp.includes('collections') || vp.includes('new_arrivals') || vp.includes('accessories') || vp.includes('featured');
+    });
     if (categorySlug) {
       list = list.filter((p) => p.categorySlug === categorySlug);
     }

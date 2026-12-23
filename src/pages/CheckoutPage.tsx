@@ -1,4 +1,4 @@
-import { CheckCircle2, MessageCircle, QrCode, ShieldAlert, Tag } from 'lucide-react';
+import { CheckCircle2, LocateFixed, MessageCircle, QrCode, ShieldAlert, Tag } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
@@ -27,6 +27,8 @@ export function CheckoutPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountInr: number; message: string } | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [locationNotice, setLocationNotice] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     fullName: '',
@@ -41,6 +43,7 @@ export function CheckoutPage() {
     postalCode: '',
     deliveryInstructions: '',
     customerNote: '',
+    alterationNote: '',
   });
 
   useEffect(() => {
@@ -144,7 +147,7 @@ export function CheckoutPage() {
             Sign In to Continue
           </h1>
           <p className="mt-2 text-center text-[13.5px] text-[#a69e90]">
-            Your cart items will automatically sync to your FORM &amp; FIT account for order tracking.
+            Your bag items will automatically sync to your FORM &amp; FIT account for order tracking.
           </p>
           <div className="mt-8">
             <AuthPanel />
@@ -157,7 +160,7 @@ export function CheckoutPage() {
   if (cart.length === 0) {
     return (
       <div className="flex min-h-[70vh] flex-col items-center justify-center bg-[#080809] px-6 py-20 text-center">
-        <h1 className="font-display text-[34px] font-normal text-[#f3ede2]">Your cart is empty</h1>
+        <h1 className="font-display text-[34px] font-normal text-[#f3ede2]">Your bag is empty</h1>
         <Link
           to="/collections"
           className="btn-champagne mt-6 inline-flex h-11 items-center px-7 text-[12px] font-semibold uppercase tracking-[0.12em]"
@@ -203,6 +206,7 @@ export function CheckoutPage() {
         },
         paymentMethod,
         customerNote: form.customerNote,
+        alterationNote: form.alterationNote,
         couponCode: appliedCoupon?.code,
         preserveCart: paymentMethod === 'whatsapp',
       });
@@ -282,9 +286,50 @@ export function CheckoutPage() {
 
             {/* Address Form */}
             <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-6">
-              <h2 className="m-0 font-display text-[24px] font-normal text-[#f3ede2]">
-                Delivery Details
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="m-0 font-display text-[24px] font-normal text-[#f3ede2]">
+                  Delivery Details
+                </h2>
+                <button
+                  type="button"
+                  disabled={locating}
+                  onClick={() => {
+                    if (!navigator.geolocation) {
+                      setLocationNotice('Location access is not supported on this browser — please enter your address manually.');
+                      return;
+                    }
+                    setLocating(true);
+                    setLocationNotice(null);
+                    navigator.geolocation.getCurrentPosition(
+                      (pos) => {
+                        const coords = `GPS: ${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`;
+                        setForm((prev) => ({
+                          ...prev,
+                          deliveryInstructions: prev.deliveryInstructions
+                            ? prev.deliveryInstructions.includes('GPS:')
+                              ? prev.deliveryInstructions.replace(/GPS:\s*-?\d+\.\d+,\s*-?\d+\.\d+/, coords)
+                              : `${prev.deliveryInstructions} (${coords})`
+                            : coords,
+                        }));
+                        setLocationNotice('Location reference added to delivery instructions. Please confirm your street address and PIN below.');
+                        setLocating(false);
+                      },
+                      () => {
+                        setLocationNotice('Location permission declined — no problem, enter your address manually below.');
+                        setLocating(false);
+                      },
+                      { enableHighAccuracy: false, timeout: 8000 }
+                    );
+                  }}
+                  className="btn-outline-luxury inline-flex h-9 cursor-pointer items-center gap-1.5 px-3 text-[10.5px] font-semibold uppercase tracking-[0.1em] disabled:opacity-50"
+                >
+                  <LocateFixed size={13} />
+                  <span>{locating ? 'Locating...' : 'Use current location (optional)'}</span>
+                </button>
+              </div>
+              {locationNotice && (
+                <p className="m-0 mt-2.5 text-[12px] text-[#d8c39a]">{locationNotice}</p>
+              )}
               <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="text-[11px] uppercase tracking-[0.14em] text-[#a69e90]">Full Name *</label>
@@ -337,6 +382,23 @@ export function CheckoutPage() {
                     value={form.customerNote}
                     onChange={(e) => setForm({ ...form, customerNote: e.target.value })}
                     className="mt-1.5 w-full border border-[rgba(243,237,226,0.2)] bg-[#141418] p-3 text-[13.5px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+                  />
+                </div>
+                <div className="sm:col-span-2 space-y-2 border-t border-[rgba(243,237,226,0.08)] pt-4">
+                  <p className="m-0 border-l-2 border-[#d8c39a] bg-[#141418] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#d4cec3]">
+                    Enjoy complimentary alterations on purchases made at Form &amp; Fit. We also
+                    offer alteration services for garments purchased elsewhere.
+                  </p>
+                  <label className="block pt-1 text-[11px] uppercase tracking-[0.14em] text-[#a69e90]">
+                    Alteration Requests (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={600}
+                    placeholder="e.g., Hip fitting, pant alteration, length adjustment, sleeve taper..."
+                    value={form.alterationNote}
+                    onChange={(e) => setForm({ ...form, alterationNote: e.target.value })}
+                    className="mt-1 w-full border border-[rgba(243,237,226,0.2)] bg-[#141418] p-3 text-[13.5px] text-[#f3ede2] placeholder-[#7f786b] outline-none focus:border-[#d8c39a]"
                   />
                 </div>
               </div>

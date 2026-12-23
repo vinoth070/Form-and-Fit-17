@@ -2656,10 +2656,42 @@ runway-section {
   }
 }
 
+@keyframes ffGalleryRollNext {
+  0% {
+    opacity: 0.2;
+    transform: translate3d(38px, 0, 0) rotate(2.2deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+@keyframes ffGalleryRollPrev {
+  0% {
+    opacity: 0.2;
+    transform: translate3d(-38px, 0, 0) rotate(-2.2deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+
+.ff-gallery-img-next {
+  animation: ffGalleryRollNext 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ff-gallery-img-prev {
+  animation: ffGalleryRollPrev 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .img-skeleton,
   .ff-category-panel,
-  .ff-app-disc.is-visible::after {
+  .ff-app-disc.is-visible::after,
+  .ff-gallery-img-next,
+  .ff-gallery-img-prev {
     animation: none !important;
   }
   .tilt-card,
@@ -2672,4 +2704,3 @@ runway-section {
     display: none !important;
   }
 }
-

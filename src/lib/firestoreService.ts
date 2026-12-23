@@ -53,6 +53,7 @@ import type {
   CouponRecord,
   CustomerAddress,
   MediaAssetRecord,
+  NavigationItemRecord,
   OrderItemSnapshot,
   OrderRecord,
   OrderStatus,
@@ -62,6 +63,8 @@ import type {
   PaymentSubmissionRecord,
   ProductRecord,
   ProductReviewRecord,
+  RunwayModelItem,
+  RunwayModelRecord,
   ShippingAddressSnapshot,
   SizeGuideRecord,
   StaffRoleRecord,
@@ -436,6 +439,7 @@ export async function saveProduct(
     isTrending: Boolean(input.isTrending),
     isArchived: Boolean(input.isArchived),
     isSeedDraft: options?.existingId ? Boolean(input.isSeedDraft && !input.isPublished) : Boolean(input.isSeedDraft),
+    visiblePages: (input.visiblePages || []).map((p) => String(p).trim()).filter(Boolean).slice(0, 12),
     updatedAt: serverTimestamp(),
   };
 
@@ -1143,37 +1147,39 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
     getDoc(doc(db, 'settings', 'store')),
   ]);
 
+  const assetUrl = (asset.publicUrl || '').trim();
+  const assetPath = (asset.storagePath || '').trim();
   const activeRefs: string[] = [];
   for (const d of prodSnap.docs) {
     const p = d.data() as ProductRecord;
     const hit =
       (p.primaryImageUrl &&
-        (p.primaryImageUrl === asset.publicUrl || (asset.storagePath && p.primaryImageUrl.includes(asset.storagePath)))) ||
+        ((assetUrl && p.primaryImageUrl === assetUrl) || (assetPath && p.primaryImageUrl.includes(assetPath)))) ||
       (p.images || []).some(
         (img) =>
-          img.storagePath === asset.storagePath ||
-          img.url === asset.publicUrl ||
-          (asset.storagePath && img.url ? img.url.includes(asset.storagePath) : false)
+          (assetPath && img.storagePath === assetPath) ||
+          (assetUrl && img.url === assetUrl) ||
+          (assetPath && img.url ? img.url.includes(assetPath) : false)
       );
     if (hit) activeRefs.push(`Product: ${p.name}`);
   }
   for (const d of catSnap.docs) {
     const c = d.data() as CategoryRecord;
-    if (c.imageUrl && (c.imageUrl === asset.publicUrl || (asset.storagePath && c.imageUrl.includes(asset.storagePath)))) {
+    if (c.imageUrl && ((assetUrl && c.imageUrl === assetUrl) || (assetPath && c.imageUrl.includes(assetPath)))) {
       activeRefs.push(`Category: ${c.name}`);
     }
   }
   for (const d of annSnap.docs) {
     const a = d.data() as AnnouncementRecord;
-    if (a.imageUrl && (a.imageUrl === asset.publicUrl || (asset.storagePath && a.imageUrl.includes(asset.storagePath)))) {
+    if (a.imageUrl && ((assetUrl && a.imageUrl === assetUrl) || (assetPath && a.imageUrl.includes(assetPath)))) {
       activeRefs.push(`Banner: ${a.title}`);
     }
   }
   if (settingsSnap.exists()) {
     const s = settingsSnap.data() as StoreSettings;
     if (
-      s.qrStoragePath === asset.storagePath ||
-      (s.qrImageUrl && (s.qrImageUrl === asset.publicUrl || (asset.storagePath && s.qrImageUrl.includes(asset.storagePath))))
+      (assetPath && s.qrStoragePath === assetPath) ||
+      (s.qrImageUrl && ((assetUrl && s.qrImageUrl === assetUrl) || (assetPath && s.qrImageUrl.includes(assetPath))))
     ) {
       activeRefs.push('Store Payment QR');
     }
@@ -1291,6 +1297,7 @@ export async function createOrderTransactional(params: {
   shippingAddress: ShippingAddressSnapshot;
   paymentMethod: PaymentMethod;
   customerNote?: string;
+  alterationNote?: string;
   couponCode?: string;
   preserveCart?: boolean;
 }): Promise<OrderRecord> {
@@ -1320,25 +1327,67 @@ export async function createOrderTransactional(params: {
     const createdOrder = await runTransaction(db, async (tx) => {
       const items: OrderItemSnapshot[] = [];
       let subtotalInr = 0;
+      const productStateMap = new Map<string, ProductRecord>();
 
-      for (const ci of params.cartItems) {
-        const prodRef = doc(db, 'products', ci.productId);
+      // Phase 1: ALL reads first (Firestore transaction requirement).
+      const uniqueProductIds = Array.from(new Set(params.cartItems.map((ci) => ci.productId)));
+      for (const pid of uniqueProductIds) {
+        const prodRef = doc(db, 'products', pid);
         const prodSnap = await tx.get(prodRef);
         if (!prodSnap.exists()) {
-          throw new Error('One of the items in your cart is no longer available.');
+          throw new Error('One of the items in your bag is no longer available.');
         }
-        const prod = prodSnap.data() as ProductRecord;
+        const data = prodSnap.data() as ProductRecord;
+        productStateMap.set(pid, {
+          ...data,
+          variants: (data.variants || []).map((v) => ({ ...v })),
+        });
+      }
+
+      // Re-read coupon inside read phase if provided
+      let couponDocData: CouponRecord | null = null;
+      let cleanCouponCode = '';
+      if (params.couponCode && params.couponCode.trim()) {
+        cleanCouponCode = params.couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        const couponSnap = await tx.get(doc(db, 'coupons', cleanCouponCode));
+        if (!couponSnap.exists()) {
+          throw new Error(`Coupon "${cleanCouponCode}" is invalid or no longer active.`);
+        }
+        couponDocData = couponSnap.data() as CouponRecord;
+      }
+
+      // Phase 2: Validate stock & compute decrements in memory (supports multiple sizes of same product)
+      const modifiedProductIds = new Set<string>();
+      for (const ci of params.cartItems) {
+        const prod = productStateMap.get(ci.productId);
+        if (!prod) throw new Error('One of the items in your bag is no longer available.');
         if (!prod.isPublished || prod.isArchived) {
           throw new Error(`"${prod.name}" is currently unavailable.`);
         }
         if (prod.priceInr <= 0) {
           throw new Error(`"${prod.name}" does not have a confirmed price yet.`);
         }
-        const variant = (prod.variants || []).find((v) => v.size === ci.size);
-        const availableStock = variant ? variant.stock : prod.stockQuantity;
+        const variants = prod.variants || [];
+        const variantIdx = variants.findIndex((v) => v.size === ci.size);
+        const availableStock = variantIdx >= 0 ? Math.max(0, Number(variants[variantIdx].stock) || 0) : Math.max(0, Number(prod.stockQuantity) || 0);
         if (ci.quantity < 1 || ci.quantity > availableStock) {
           throw new Error(`Only ${availableStock} left for "${prod.name}" (Size ${ci.size}).`);
         }
+
+        if (variantIdx >= 0) {
+          const nextVariantStock = Math.max(0, availableStock - ci.quantity);
+          variants[variantIdx] = {
+            ...variants[variantIdx],
+            stock: nextVariantStock,
+            available: nextVariantStock > 0,
+          };
+          prod.variants = variants;
+          prod.stockQuantity = variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0);
+        } else {
+          prod.stockQuantity = Math.max(0, availableStock - ci.quantity);
+        }
+        prod.stockStatus = computeStockStatus(prod.stockQuantity);
+        modifiedProductIds.add(ci.productId);
 
         const unitPriceInr = Number(prod.priceInr);
         const lineTotalInr = unitPriceInr * ci.quantity;
@@ -1361,39 +1410,45 @@ export async function createOrderTransactional(params: {
         (settings.freeShippingAboveInr || 0) > 0 && subtotalInr >= (settings.freeShippingAboveInr || 0);
       const shippingFeeInr = qualifiesFree ? 0 : Math.max(0, Number(settings.shippingFeeInr) || 0);
 
-      // Re-validate coupon authoritatively inside the transaction (never trust client discounts)
       let discountInr = 0;
       let appliedCouponCode = '';
-      if (params.couponCode && params.couponCode.trim()) {
-        const cleanCode = params.couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-        const couponSnap = await tx.get(doc(db, 'coupons', cleanCode));
-        if (!couponSnap.exists()) {
-          throw new Error(`Coupon "${cleanCode}" is invalid or no longer active.`);
+      if (couponDocData && cleanCouponCode) {
+        if (!couponDocData.isActive) throw new Error(`Coupon "${cleanCouponCode}" is disabled.`);
+        if (couponDocData.expiresAt && new Date(couponDocData.expiresAt).getTime() < Date.now()) {
+          throw new Error(`Coupon "${cleanCouponCode}" has expired.`);
         }
-        const coupon = couponSnap.data() as CouponRecord;
-        if (!coupon.isActive) throw new Error(`Coupon "${cleanCode}" is disabled.`);
-        if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
-          throw new Error(`Coupon "${cleanCode}" has expired.`);
+        if (subtotalInr < (couponDocData.minOrderInr || 0)) {
+          throw new Error(`Minimum order of ₹${couponDocData.minOrderInr} required for coupon "${cleanCouponCode}".`);
         }
-        if (subtotalInr < (coupon.minOrderInr || 0)) {
-          throw new Error(`Minimum order of ₹${coupon.minOrderInr} required for coupon "${cleanCode}".`);
-        }
-        if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) {
-          throw new Error(`Coupon "${cleanCode}" has reached its usage limit.`);
+        if (couponDocData.usageLimit && couponDocData.usedCount >= couponDocData.usageLimit) {
+          throw new Error(`Coupon "${cleanCouponCode}" has reached its usage limit.`);
         }
         const rawDiscount =
-          coupon.discountType === 'percentage'
-            ? Math.round((subtotalInr * Number(coupon.discountValue)) / 100)
-            : Number(coupon.discountValue);
-        const capped = coupon.maxDiscountInr && coupon.maxDiscountInr > 0
-          ? Math.min(rawDiscount, Number(coupon.maxDiscountInr))
+          couponDocData.discountType === 'percentage'
+            ? Math.round((subtotalInr * Number(couponDocData.discountValue)) / 100)
+            : Number(couponDocData.discountValue);
+        const capped = couponDocData.maxDiscountInr && couponDocData.maxDiscountInr > 0
+          ? Math.min(rawDiscount, Number(couponDocData.maxDiscountInr))
           : rawDiscount;
         discountInr = Math.max(0, Math.min(subtotalInr, Math.round(capped)));
-        appliedCouponCode = cleanCode;
+        appliedCouponCode = cleanCouponCode;
       }
 
       const totalInr = Math.max(0, subtotalInr + shippingFeeInr - discountInr);
 
+      // Phase 3: ALL writes after reads complete (atomic stock decrement + order creation)
+      for (const pid of modifiedProductIds) {
+        const updatedProd = productStateMap.get(pid);
+        if (!updatedProd) continue;
+        tx.update(doc(db, 'products', pid), {
+          variants: updatedProd.variants || [],
+          stockQuantity: updatedProd.stockQuantity,
+          stockStatus: updatedProd.stockStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const alterationNote = (params.alterationNote || '').trim().slice(0, 600);
       const orderDoc = {
         publicOrderNumber,
         idempotencyKey: params.idempotencyKey,
@@ -1413,6 +1468,7 @@ export async function createOrderTransactional(params: {
         paymentStatus: params.paymentMethod === 'upi_qr' ? ('instructions_shown' as const) : ('not_started' as const),
         orderStatus: 'placed' as const,
         customerNote: (params.customerNote || '').trim().slice(0, 500),
+        ...(alterationNote ? { alterationNote } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -1764,15 +1820,72 @@ export async function updateOrderAdmin(params: {
     updates.cancelReason = params.cancelReason.trim().slice(0, 400);
   }
 
+  const shouldRestoreStock =
+    params.orderStatus === 'cancelled' &&
+    params.order.orderStatus !== 'cancelled' &&
+    !params.order.stockRestored;
+
   try {
-    await updateDoc(doc(db, 'orders', params.order.id), updates);
+    if (shouldRestoreStock) {
+      await runTransaction(db, async (tx) => {
+        const orderRef = doc(db, 'orders', params.order.id);
+        const freshOrderSnap = await tx.get(orderRef);
+        if (!freshOrderSnap.exists()) throw new Error('Order not found.');
+        const freshOrder = freshOrderSnap.data() as OrderRecord;
+
+        const productMap = new Map<string, ProductRecord>();
+        if (!freshOrder.stockRestored && freshOrder.orderStatus !== 'cancelled') {
+          const uniqueIds = Array.from(new Set((freshOrder.items || []).map((it) => it.productId).filter(Boolean)));
+          for (const pid of uniqueIds) {
+            const pSnap = await tx.get(doc(db, 'products', pid));
+            if (pSnap.exists()) {
+              const pd = pSnap.data() as ProductRecord;
+              productMap.set(pid, {
+                ...pd,
+                variants: (pd.variants || []).map((v) => ({ ...v })),
+              });
+            }
+          }
+
+          for (const it of freshOrder.items || []) {
+            const prod = productMap.get(it.productId);
+            if (!prod) continue;
+            const variants = prod.variants || [];
+            const vIdx = variants.findIndex((v) => v.size === it.size);
+            if (vIdx >= 0) {
+              const nextStock = Math.max(0, Number(variants[vIdx].stock) || 0) + Math.max(0, Number(it.quantity) || 0);
+              variants[vIdx] = { ...variants[vIdx], stock: nextStock, available: nextStock > 0 };
+              prod.variants = variants;
+              prod.stockQuantity = variants.reduce((s, v) => s + Math.max(0, Number(v.stock) || 0), 0);
+            } else {
+              prod.stockQuantity = Math.max(0, Number(prod.stockQuantity) || 0) + Math.max(0, Number(it.quantity) || 0);
+            }
+            prod.stockStatus = computeStockStatus(prod.stockQuantity);
+          }
+
+          for (const [pid, prod] of productMap.entries()) {
+            tx.update(doc(db, 'products', pid), {
+              variants: prod.variants || [],
+              stockQuantity: prod.stockQuantity,
+              stockStatus: prod.stockStatus,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          updates.stockRestored = true;
+        }
+
+        tx.update(orderRef, updates);
+      });
+    } else {
+      await updateDoc(doc(db, 'orders', params.order.id), updates);
+    }
 
     if (params.orderStatus && params.orderStatus !== params.order.orderStatus || params.customerMessage?.trim()) {
       await setDoc(doc(db, 'orders', params.order.id, 'timeline', generateId('ev')), {
         orderId: params.order.id,
         oldStatus: params.order.orderStatus,
         newStatus: params.orderStatus || params.order.orderStatus,
-        message: (params.customerMessage?.trim() || `Order status updated to ${params.orderStatus}.`).slice(0, 400),
+        message: (params.customerMessage?.trim() || `Order status updated to ${params.orderStatus}.${shouldRestoreStock ? ' Stock restored to inventory.' : ''}`).slice(0, 400),
         visibleToCustomer: true,
         changedBy: user.email || user.uid,
         createdAt: serverTimestamp(),
@@ -1783,7 +1896,7 @@ export async function updateOrderAdmin(params: {
       action: 'UPDATE_ORDER',
       entityType: 'order',
       entityId: params.order.id,
-      summary: `Updated ${params.order.publicOrderNumber}${params.orderStatus ? ` -> ${params.orderStatus}` : ''}`,
+      summary: `Updated ${params.order.publicOrderNumber}${params.orderStatus ? ` -> ${params.orderStatus}` : ''}${shouldRestoreStock ? ' (stock restored)' : ''}`,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `orders/${params.order.id}`);
@@ -2223,8 +2336,27 @@ export async function fetchVisibleProductReviews(productId: string): Promise<Pro
   }
 }
 
+export async function fetchEligibleDeliveredOrderForReview(
+  uid: string,
+  productId: string
+): Promise<OrderRecord | null> {
+  try {
+    const orders = await fetchCustomerOrders(uid);
+    return (
+      orders.find(
+        (o) =>
+          o.orderStatus === 'delivered' &&
+          (o.items || []).some((item) => item.productId === productId)
+      ) || null
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function submitProductReview(params: {
   product: ProductRecord;
+  orderId: string;
   rating: number;
   title?: string;
   comment: string;
@@ -2236,24 +2368,25 @@ export async function submitProductReview(params: {
   const comment = params.comment.trim();
   if (comment.length < 5) throw new Error('Please write at least a short review (5+ characters).');
 
+  // Verify delivered order ownership before writing (also enforced in firestore.rules)
+  const orderSnap = await getDoc(doc(db, 'orders', params.orderId));
+  if (!orderSnap.exists()) {
+    throw new Error('Only customers with a delivered order containing this product can submit a review.');
+  }
+  const orderData = orderSnap.data() as OrderRecord;
+  const ownsDeliveredProduct =
+    orderData.customerId === user.uid &&
+    orderData.orderStatus === 'delivered' &&
+    (orderData.items || []).some((item) => item.productId === params.product.id);
+  if (!ownsDeliveredProduct) {
+    throw new Error('Only verified customers whose order has been delivered may review this product.');
+  }
+
   // Deterministic review ID prevents duplicate reviews per customer per product
-  const reviewId = `${params.product.id}_${user.uid}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const reviewId = `${params.product.id}_${user.uid}`;
   const existing = await getDoc(doc(db, 'productReviews', reviewId));
   if (existing.exists()) {
     throw new Error('You have already submitted a review for this product.');
-  }
-
-  // Check verified purchase best-effort against signed-in customer's own orders
-  let verifiedPurchase = false;
-  try {
-    const orders = await fetchCustomerOrders(user.uid);
-    verifiedPurchase = orders.some(
-      (o) =>
-        o.paymentStatus === 'verified' &&
-        (o.items || []).some((item) => item.productId === params.product.id)
-    );
-  } catch {
-    verifiedPurchase = false;
   }
 
   try {
@@ -2261,12 +2394,13 @@ export async function submitProductReview(params: {
       productId: params.product.id,
       productSlug: params.product.slug,
       productName: params.product.name,
+      orderId: params.orderId,
       customerId: user.uid,
       customerName: params.customerName.trim().slice(0, 120) || user.displayName || 'Customer',
       rating,
       title: (params.title || '').trim().slice(0, 140),
       comment: comment.slice(0, 1500),
-      verifiedPurchase,
+      verifiedPurchase: true,
       status: 'visible',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2320,4 +2454,178 @@ export async function deleteReviewAdmin(reviewId: string): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, `productReviews/${reviewId}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Host CMS: Runway Models & Navigation Items
+// ---------------------------------------------------------------------------
+export async function fetchPublishedRunwayModels(): Promise<RunwayModelRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'runwayModels'),
+        where('isPublished', '==', true),
+        where('isArchived', '==', false),
+        limit(40)
+      )
+    );
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RunwayModelRecord, 'id'>) }));
+    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAllRunwayModelsAdmin(): Promise<RunwayModelRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'runwayModels'), limit(60)));
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RunwayModelRecord, 'id'>) }));
+    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'runwayModels');
+  }
+}
+
+export async function saveRunwayModelAdmin(
+  input: Omit<RunwayModelRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || generateId('rwm');
+  const cleanItems: RunwayModelItem[] = (input.items || []).slice(0, 12).map((item, idx) => ({
+    pinNumber: idx + 1,
+    ...(item.productId ? { productId: item.productId.slice(0, 128) } : {}),
+    ...(item.productSlug ? { productSlug: item.productSlug.slice(0, 140) } : {}),
+    name: String(item.name || '').trim().slice(0, 120),
+    category: String(item.category || 'Menswear').trim().slice(0, 60),
+    image: String(item.image || '').trim().slice(0, 1000),
+    description: String(item.description || '').trim().slice(0, 260),
+    isNew: Boolean(item.isNew),
+    outOfStock: Boolean(item.outOfStock),
+  }));
+
+  const payload = {
+    number: String(input.number || '01').trim().slice(0, 12),
+    name: String(input.name || '').trim().slice(0, 120),
+    alt: String(input.alt || input.name || 'Runway look').trim().slice(0, 240),
+    modelImageUrl: String(input.modelImageUrl || '').trim().slice(0, 1000),
+    ...(input.modelImageStoragePath
+      ? { modelImageStoragePath: input.modelImageStoragePath.slice(0, 400) }
+      : {}),
+    editorialNote: String(input.editorialNote || '').trim().slice(0, 500),
+    sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : 0,
+    items: cleanItems,
+    isPublished: Boolean(input.isPublished),
+    isArchived: Boolean(input.isArchived),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'runwayModels', id), payload);
+    } else {
+      await setDoc(doc(db, 'runwayModels', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await recordAuditLog({
+      action: existingId ? 'UPDATE_RUNWAY_MODEL' : 'CREATE_RUNWAY_MODEL',
+      entityType: 'runwayModel',
+      entityId: id,
+      summary: `${existingId ? 'Updated' : 'Created'} runway model "${payload.name}" (${payload.isPublished ? 'published' : 'draft'})`,
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `runwayModels/${id}`);
+  }
+}
+
+export async function deleteRunwayModelAdmin(id: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'runwayModels', id));
+    await recordAuditLog({
+      action: 'DELETE_RUNWAY_MODEL',
+      entityType: 'runwayModel',
+      entityId: id,
+      summary: `Deleted runway model "${name}"`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `runwayModels/${id}`);
+  }
+}
+
+export async function fetchVisibleNavigationItems(): Promise<NavigationItemRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'navigationItems'), where('isVisible', '==', true), limit(40))
+    );
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NavigationItemRecord, 'id'>) }));
+    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAllNavigationItemsAdmin(): Promise<NavigationItemRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'navigationItems'), limit(60)));
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NavigationItemRecord, 'id'>) }));
+    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'navigationItems');
+  }
+}
+
+export async function saveNavigationItemAdmin(
+  input: Omit<NavigationItemRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || generateId('nav');
+  const payload = {
+    label: String(input.label || '').trim().slice(0, 60),
+    href: String(input.href || '#home').trim().slice(0, 240),
+    to: String(input.to || '/').trim().slice(0, 240),
+    isRoute: Boolean(input.isRoute),
+    sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : 0,
+    isVisible: Boolean(input.isVisible),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'navigationItems', id), payload);
+    } else {
+      await setDoc(doc(db, 'navigationItems', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await recordAuditLog({
+      action: existingId ? 'UPDATE_NAV_ITEM' : 'CREATE_NAV_ITEM',
+      entityType: 'navigationItem',
+      entityId: id,
+      summary: `${existingId ? 'Updated' : 'Created'} nav link "${payload.label}"`,
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `navigationItems/${id}`);
+  }
+}
+
+export async function deleteNavigationItemAdmin(id: string, label: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'navigationItems', id));
+    await recordAuditLog({
+      action: 'DELETE_NAV_ITEM',
+      entityType: 'navigationItem',
+      entityId: id,
+      summary: `Deleted nav link "${label}"`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `navigationItems/${id}`);
+  }
+}
+
 

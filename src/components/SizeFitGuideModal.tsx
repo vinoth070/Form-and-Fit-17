@@ -428,140 +428,230 @@ export function SizeFitGuideModal({
                 </table>
               </div>
 
-              <div className="border-l-2 border-[#d8c39a] bg-[#141417] px-4 py-3 text-[12.5px] leading-relaxed text-[#a69e90]">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="border-l-2 border-[#d8c39a] bg-[#141417] px-4 py-3 text-[12.5px] leading-relaxed text-[#a69e90]">
+                  <strong className="block font-medium text-[#f3ede2]">
+                    Shoulder Guideline (Shirts, Kurtas &amp; Jackets)
+                  </strong>
+                  Measure straight across the upper back from one outer shoulder bone seam to the
+                  other while standing relaxed. Seam should sit squarely on the shoulder edge —
+                  never drooping past the arm or pulling inward. Because shoulders are the hardest
+                  area to alter, always prioritize shoulder fit first for structured shirts and
+                  blazers.
+                </div>
+                <div className="border-l-2 border-[#d8c39a] bg-[#141417] px-4 py-3 text-[12.5px] leading-relaxed text-[#a69e90]">
+                  <strong className="block font-medium text-[#f3ede2]">
+                    Chest Guideline (Ease by Fit)
+                  </strong>
+                  Wrap the tape horizontally around the fullest part of the chest, snug beneath the
+                  arms without compressing your breath. Allow{' '}
+                  <span className="text-[#f3ede2]">+2&quot; to +3&quot;</span> garment ease for
+                  Slim Fit shirts, <span className="text-[#f3ede2]">+3.5&quot; to +4.5&quot;</span>{' '}
+                  for Regular Fit, and <span className="text-[#f3ede2]">+5&quot;+</span> for
+                  Relaxed Fit or festive kurtas. Buttons should lie flat with zero gapping.
+                </div>
+              </div>
+
+              <div className="border-l-2 border-[rgba(216,195,154,0.5)] bg-[#141417] px-4 py-3 text-[12.5px] leading-relaxed text-[#a69e90]">
                 <strong className="font-medium text-[#f3ede2]">
-                  Traditional Veshti &amp; Festive Pairing:
+                  Traditional Veshti, T-Shirts &amp; Festive Pairing:
                 </strong>{' '}
                 Standard single and double veshtis use free-size draping — pair with your regular
-                shirt size above for comfortable shoulder ease.
+                shirt size above for balanced shoulder ease. For knits and tees, a softer seam may
+                sit up to <span className="text-[#f3ede2]">0.25&quot;</span> off the bone for a
+                relaxed drape.
               </div>
             </div>
           )}
 
           {/* Trousers & Denim Table */}
           {tab === 'bottoms' && (
-            <div className="mt-5 overflow-x-auto border border-[rgba(243,237,226,0.12)]">
-              <table className="w-full min-w-[520px] border-collapse text-left text-[13px]">
-                <thead className="bg-[#161619] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
-                  <tr>
-                    <th className="px-4 py-3">Waist Size</th>
-                    <th className="px-4 py-3">Waist</th>
-                    <th className="px-4 py-3">Hip</th>
-                    <th className="px-4 py-3">Thigh</th>
-                    <th className="px-4 py-3">Front Rise</th>
-                    <th className="px-4 py-3">Inseam</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[rgba(243,237,226,0.08)] tabular-nums">
-                  {BOTTOM_ROWS.map((row) => {
-                    const isMatch = highlightedSize === row.size;
-                    return (
-                      <tr
-                        key={row.size}
-                        className={`transition-colors ${
-                          isMatch
-                            ? 'bg-[rgba(216,195,154,0.16)]'
-                            : 'hover:bg-[rgba(216,195,154,0.06)]'
-                        }`}
-                      >
-                        <td className="px-4 py-3 font-semibold text-[#f3ede2]">
-                          <span className="inline-flex items-center gap-2">
-                            <span>{row.size}</span>
-                            {isMatch && (
-                              <Check
-                                size={14}
-                                strokeWidth={2.2}
-                                className="text-[#d8c39a]"
-                                aria-label="Suggested size"
-                              />
-                            )}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-[#d4cec3]">
-                          {formatMeasure(row.waist, unit)}
-                        </td>
-                        <td className="px-4 py-3 text-[#d4cec3]">
-                          {formatMeasure(row.hip, unit)}
-                        </td>
-                        <td className="px-4 py-3 text-[#d4cec3]">
-                          {formatMeasure(row.thigh, unit)}
-                        </td>
-                        <td className="px-4 py-3 text-[#d4cec3]">
-                          {formatMeasure(row.rise, unit)}
-                        </td>
-                        <td className="px-4 py-3 text-[#d4cec3]">
-                          {formatMeasure(row.inseam, unit)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="mt-5 space-y-5">
+              <div className="overflow-x-auto border border-[rgba(243,237,226,0.12)]">
+                <table className="w-full min-w-[520px] border-collapse text-left text-[13px]">
+                  <thead className="bg-[#161619] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
+                    <tr>
+                      <th className="px-4 py-3">Waist Size</th>
+                      <th className="px-4 py-3">Waist</th>
+                      <th className="px-4 py-3">Hip</th>
+                      <th className="px-4 py-3">Thigh</th>
+                      <th className="px-4 py-3">Front Rise</th>
+                      <th className="px-4 py-3">Inseam</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[rgba(243,237,226,0.08)] tabular-nums">
+                    {BOTTOM_ROWS.map((row) => {
+                      const isMatch = highlightedSize === row.size;
+                      return (
+                        <tr
+                          key={row.size}
+                          className={`transition-colors ${
+                            isMatch
+                              ? 'bg-[rgba(216,195,154,0.16)]'
+                              : 'hover:bg-[rgba(216,195,154,0.06)]'
+                          }`}
+                        >
+                          <td className="px-4 py-3 font-semibold text-[#f3ede2]">
+                            <span className="inline-flex items-center gap-2">
+                              <span>{row.size}</span>
+                              {isMatch && (
+                                <Check
+                                  size={14}
+                                  strokeWidth={2.2}
+                                  className="text-[#d8c39a]"
+                                  aria-label="Suggested size"
+                                />
+                              )}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-[#d4cec3]">
+                            {formatMeasure(row.waist, unit)}
+                          </td>
+                          <td className="px-4 py-3 text-[#d4cec3]">
+                            {formatMeasure(row.hip, unit)}
+                          </td>
+                          <td className="px-4 py-3 text-[#d4cec3]">
+                            {formatMeasure(row.thigh, unit)}
+                          </td>
+                          <td className="px-4 py-3 text-[#d4cec3]">
+                            {formatMeasure(row.rise, unit)}
+                          </td>
+                          <td className="px-4 py-3 text-[#d4cec3]">
+                            {formatMeasure(row.inseam, unit)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="border-l-2 border-[#d8c39a] bg-[#141417] px-4 py-3 text-[12.5px] leading-relaxed text-[#a69e90]">
+                <strong className="font-medium text-[#f3ede2]">
+                  Proportion Pairing (Trousers &amp; Denim with Shirts):
+                </strong>{' '}
+                For a clean athletic silhouette, match trouser rise and taper to your upper-body
+                shoulder &amp; chest build. Men with broader chests (42&quot;+ / shoulder 18.5&quot;+)
+                typically balance best with mid-rise straight or relaxed-tapered cuts rather than
+                ultra-skinny legs.
+              </div>
             </div>
           )}
 
           {/* Footwear Table */}
           {tab === 'footwear' && (
-            <div className="mt-5 overflow-x-auto border border-[rgba(243,237,226,0.12)]">
-              <table className="w-full min-w-[440px] border-collapse text-left text-[13px]">
-                <thead className="bg-[#161619] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
-                  <tr>
-                    <th className="px-4 py-3">India / UK</th>
-                    <th className="px-4 py-3">US</th>
-                    <th className="px-4 py-3">EU</th>
-                    <th className="px-4 py-3">Foot Length</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[rgba(243,237,226,0.08)] tabular-nums">
-                  {FOOTWEAR_ROWS.map((row) => (
-                    <tr
-                      key={row.uk}
-                      className="transition-colors hover:bg-[rgba(216,195,154,0.06)]"
-                    >
-                      <td className="px-4 py-3 font-semibold text-[#f3ede2]">UK {row.uk}</td>
-                      <td className="px-4 py-3 text-[#d4cec3]">US {row.us}</td>
-                      <td className="px-4 py-3 text-[#d4cec3]">EU {row.eu}</td>
-                      <td className="px-4 py-3 text-[#d4cec3]">
-                        {formatCm(row.lengthCm, unit)}
-                      </td>
+            <div className="mt-5 space-y-5">
+              <div className="overflow-x-auto border border-[rgba(243,237,226,0.12)]">
+                <table className="w-full min-w-[440px] border-collapse text-left text-[13px]">
+                  <thead className="bg-[#161619] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
+                    <tr>
+                      <th className="px-4 py-3">India / UK</th>
+                      <th className="px-4 py-3">US</th>
+                      <th className="px-4 py-3">EU</th>
+                      <th className="px-4 py-3">Foot Length</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[rgba(243,237,226,0.08)] tabular-nums">
+                    {FOOTWEAR_ROWS.map((row) => (
+                      <tr
+                        key={row.uk}
+                        className="transition-colors hover:bg-[rgba(216,195,154,0.06)]"
+                      >
+                        <td className="px-4 py-3 font-semibold text-[#f3ede2]">UK {row.uk}</td>
+                        <td className="px-4 py-3 text-[#d4cec3]">US {row.us}</td>
+                        <td className="px-4 py-3 text-[#d4cec3]">EU {row.eu}</td>
+                        <td className="px-4 py-3 text-[#d4cec3]">
+                          {formatCm(row.lengthCm, unit)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="border-l-2 border-[#d8c39a] bg-[#141417] px-4 py-3 text-[12.5px] leading-relaxed text-[#a69e90]">
+                <strong className="font-medium text-[#f3ede2]">Footwear Fit Note:</strong>{' '}
+                Measure both feet standing in the afternoon when slightly expanded, from heel to
+                longest toe. Allow ~0.5&quot; (1.2 cm) of toe room in formal loafers or derbies; if
+                between sizes, size up when pairing with medium dress socks. (Shoulder &amp; chest
+                measurements apply to tops and tailored layering only.)
+              </div>
             </div>
           )}
 
           {/* Fit Silhouettes */}
           {tab === 'fits' && (
-            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-              {FIT_SILHOUETTES.map((fit) => (
-                <div
-                  key={fit.name}
-                  className="flex flex-col border border-[rgba(243,237,226,0.12)] bg-[#141417] p-5"
-                >
-                  <p className="m-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#a69e90]">
-                    {fit.easeLabel}
-                  </p>
-                  <h3 className="mt-1 font-display text-[24px] font-normal text-[#d8c39a]">
-                    {fit.name}
-                  </h3>
+            <div className="mt-5 space-y-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                {FIT_SILHOUETTES.map((fit) => (
                   <div
-                    className="mt-3 h-[3px] w-full bg-[rgba(243,237,226,0.1)]"
-                    aria-hidden="true"
+                    key={fit.name}
+                    className="flex flex-col border border-[rgba(243,237,226,0.12)] bg-[#141417] p-5"
                   >
+                    <p className="m-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#a69e90]">
+                      {fit.easeLabel}
+                    </p>
+                    <h3 className="mt-1 font-display text-[24px] font-normal text-[#d8c39a]">
+                      {fit.name}
+                    </h3>
                     <div
-                      className="h-full bg-[#d8c39a]"
-                      style={{ width: `${fit.easePct}%` }}
-                    />
+                      className="mt-3 h-[3px] w-full bg-[rgba(243,237,226,0.1)]"
+                      aria-hidden="true"
+                    >
+                      <div
+                        className="h-full bg-[#d8c39a]"
+                        style={{ width: `${fit.easePct}%` }}
+                      />
+                    </div>
+                    <p className="mt-3.5 text-[13px] leading-relaxed text-[#f3ede2]">
+                      {fit.summary}
+                    </p>
+                    <p className="mt-auto border-t border-[rgba(243,237,226,0.09)] pt-3 text-[12px] leading-relaxed text-[#a69e90]">
+                      <span className="font-medium text-[#d4cec3]">Best for:</span> {fit.bestFor}
+                    </p>
                   </div>
-                  <p className="mt-3.5 text-[13px] leading-relaxed text-[#f3ede2]">
-                    {fit.summary}
-                  </p>
-                  <p className="mt-auto border-t border-[rgba(243,237,226,0.09)] pt-3 text-[12px] leading-relaxed text-[#a69e90]">
-                    <span className="font-medium text-[#d4cec3]">Best for:</span> {fit.bestFor}
-                  </p>
-                </div>
-              ))}
+                ))}
+              </div>
+
+              {/* Shoulder & Chest Ease Comparison Table */}
+              <div className="overflow-x-auto border border-[rgba(243,237,226,0.12)]">
+                <table className="w-full min-w-[520px] border-collapse text-left text-[12.5px]">
+                  <thead className="bg-[#161619] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
+                    <tr>
+                      <th className="px-4 py-3">Category</th>
+                      <th className="px-4 py-3">Shoulder Fit Guideline</th>
+                      <th className="px-4 py-3">Chest Ease Guideline</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[rgba(243,237,226,0.08)] text-[#d4cec3]">
+                    <tr>
+                      <td className="px-4 py-3 font-medium text-[#f3ede2]">Formal &amp; Dress Shirts</td>
+                      <td className="px-4 py-3">Exact seam on shoulder bone; zero droop past armhead.</td>
+                      <td className="px-4 py-3">Slim: +2.5&quot; · Regular: +4&quot; · Placket lies flat.</td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-3 font-medium text-[#f3ede2]">Casual &amp; Linen Shirts</td>
+                      <td className="px-4 py-3">On the bone or up to +0.25&quot; relaxed drop.</td>
+                      <td className="px-4 py-3">Regular: +4&quot;–5&quot; · Relaxed: +5.5&quot; breathable ease.</td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-3 font-medium text-[#f3ede2]">Kurtas &amp; Festive Wear</td>
+                      <td className="px-4 py-3">Natural shoulder edge with free arm lift.</td>
+                      <td className="px-4 py-3">Add +4&quot; to +6&quot; ease over bare chest for crisp drape.</td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-3 font-medium text-[#f3ede2]">Blazers &amp; Overshirts</td>
+                      <td className="px-4 py-3">Size for layered shirt beneath (+0.25&quot;–0.5&quot;).</td>
+                      <td className="px-4 py-3">Single button fastens smoothly with no X-pull lines.</td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-3 font-medium text-[#f3ede2]">T-Shirts &amp; Polos</td>
+                      <td className="px-4 py-3">Slim hugs bone; boxy/relaxed drops 0.5&quot;–1&quot;.</td>
+                      <td className="px-4 py-3">Slim: +1.5&quot;–2&quot; · Regular: +3&quot; · Relaxed: +4.5&quot;+.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -854,14 +944,20 @@ export function SizeFitGuideModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[rgba(243,237,226,0.12)] bg-[#0b0b0d] px-5 py-4 sm:px-8">
-          <p className="m-0 text-[12px] text-[#a69e90]">
-            In-store fitting available daily · {BRAND.hoursLabel}
-          </p>
+        <div className="flex flex-col justify-between gap-3 border-t border-[rgba(243,237,226,0.12)] bg-[#0b0b0d] px-5 py-4 sm:flex-row sm:items-center sm:px-8">
+          <div className="space-y-1">
+            <p className="m-0 text-[12px] text-[#d4cec3]">
+              Enjoy complimentary alterations on purchases made at Form &amp; Fit. We also offer
+              alteration services for garments purchased elsewhere.
+            </p>
+            <p className="m-0 text-[11px] text-[#a69e90]">
+              In-store fitting available daily · {BRAND.hoursLabel}
+            </p>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="btn-champagne inline-flex h-10 cursor-pointer items-center justify-center px-6 text-[11px] font-semibold uppercase tracking-[0.14em]"
+            className="btn-champagne inline-flex h-10 shrink-0 cursor-pointer items-center justify-center px-6 text-[11px] font-semibold uppercase tracking-[0.14em]"
           >
             Close Guide
           </button>

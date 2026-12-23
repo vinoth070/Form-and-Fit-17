@@ -245,7 +245,10 @@ export function AdminOverviewPage() {
         <p className="text-[14px] text-[#a69e90]">Querying database statistics...</p>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-5">
+          <Link
+            to="/admin/orders?status=verified"
+            className="block border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-5 no-underline transition-colors hover:border-[#d8c39a]"
+          >
             <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#d8c39a]">
               Verified Collected Revenue
             </p>
@@ -255,28 +258,32 @@ export function AdminOverviewPage() {
             <p className="m-0 mt-1 text-[11.5px] text-[#a69e90]">
               Unverified / pending value: {formatInr(metrics.pendingOrderValue)}
             </p>
-          </div>
-          <StatCard label="Orders Today" value={metrics.ordersToday} sub={`${filteredOrders.length} in selected range`} />
-          <StatCard label="Awaiting Payment Review" value={metrics.awaitingReview} sub="Not counted in revenue" />
-          <StatCard label="Verified Paid Orders" value={metrics.verifiedCount} sub="Manually verified" />
-          <StatCard label="Preparing / Accepted" value={metrics.preparing} sub={`Delivered: ${metrics.delivered}`} />
-          <StatCard label="Shipped / Out for Delivery" value={metrics.shipped} sub={`Cancelled: ${metrics.cancelled}`} />
+          </Link>
+          <StatCard to="/admin/orders" label="Orders Today" value={metrics.ordersToday} sub={`${filteredOrders.length} in selected range`} />
+          <StatCard to="/admin/orders?status=pending_review" label="Awaiting Payment Review" value={metrics.awaitingReview} sub="Not counted in revenue" />
+          <StatCard to="/admin/orders?status=verified" label="Verified Paid Orders" value={metrics.verifiedCount} sub="Manually verified" />
+          <StatCard to="/admin/orders?status=preparing" label="Preparing / Accepted" value={metrics.preparing} sub={`Delivered: ${metrics.delivered}`} />
+          <StatCard to="/admin/orders?status=shipped" label="Shipped / Out for Delivery" value={metrics.shipped} sub={`Cancelled: ${metrics.cancelled}`} />
           <StatCard
+            to="/admin/products"
             label="Products (Published / Drafts)"
             value={`${metrics.publishedCount} / ${metrics.draftCount}`}
             sub={`Out of stock: ${metrics.outOfStock} · Low: ${metrics.lowStock}`}
           />
           <StatCard
+            to={isAdminOrOwner ? '/admin/customers' : undefined}
             label="Customers"
             value={isAdminOrOwner ? customers.length : '—'}
             sub={isAdminOrOwner ? 'Registered profiles' : 'Admin/Owner only'}
           />
           <StatCard
+            to={canManageOrders ? '/admin/support' : undefined}
             label="Open Support Queries"
             value={canManageOrders ? metrics.openTickets : '—'}
             sub={canManageOrders ? `${tickets.length} total tickets` : 'Order staff only'}
           />
           <StatCard
+            to="/admin/reviews"
             label="Average Product Rating"
             value={metrics.avgRating !== null ? `${metrics.avgRating.toFixed(1)} / 5` : '—'}
             sub={
@@ -352,12 +359,36 @@ export function AdminOverviewPage() {
   );
 }
 
-function StatCard({ label, value, sub }: { label: string; value: number | string; sub?: string }) {
-  return (
-    <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">
-      <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">{label}</p>
+function StatCard({
+  label,
+  value,
+  sub,
+  to,
+}: {
+  label: string;
+  value: number | string;
+  sub?: string;
+  to?: string;
+}) {
+  const inner = (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">{label}</p>
+        {to && <span className="text-[11px] text-[#d8c39a]">→</span>}
+      </div>
       <p className="m-0 mt-2 font-display text-[34px] text-[#f3ede2] tabular-nums">{value}</p>
       {sub && <p className="m-0 mt-1 text-[11.5px] text-[#7f786b]">{sub}</p>}
-    </div>
+    </>
   );
+  if (to) {
+    return (
+      <Link
+        to={to}
+        className="block border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5 no-underline transition-colors hover:border-[#d8c39a]"
+      >
+        {inner}
+      </Link>
+    );
+  }
+  return <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">{inner}</div>;
 }

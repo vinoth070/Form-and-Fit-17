@@ -189,13 +189,21 @@ export default async function handler(req: any, res: any) {
       if (!privateErr && privateInfo) {
         privateDraftBucketAvailable = true;
         privateDraftBucketIsPrivate = privateInfo.public === false;
-        const { data: privateItems } = await supabaseAdmin.storage
-          .from('form-fit-private-drafts')
-          .list('products', { limit: 1000 });
-        for (const item of privateItems || []) {
-          if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) continue;
-          privateDraftFileCount += 1;
-          privateDraftUsedBytes += Number((item.metadata as { size?: number } | null)?.size) || 0;
+        let privOffset = 0;
+        const privPageSize = 100;
+        const privMax = 10000;
+        while (privOffset < privMax) {
+          const { data: privateItems, error: privListErr } = await supabaseAdmin.storage
+            .from('form-fit-private-drafts')
+            .list('products', { limit: privPageSize, offset: privOffset });
+          if (privListErr || !privateItems || privateItems.length === 0) break;
+          for (const item of privateItems) {
+            if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) continue;
+            privateDraftFileCount += 1;
+            privateDraftUsedBytes += Number((item.metadata as { size?: number } | null)?.size) || 0;
+          }
+          if (privateItems.length < privPageSize) break;
+          privOffset += privPageSize;
         }
       }
     } catch {

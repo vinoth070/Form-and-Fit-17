@@ -56,7 +56,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           // Precache only essential static app-shell assets (never all clothing photos)
           globPatterns: ['**/*.{js,css,html,ico,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**', '**/src/assets/images/**'],

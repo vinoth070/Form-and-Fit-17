@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, Download, Printer, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { WhatsAppGlyph } from '../../components/Header';
 import { useStore } from '../../context/StoreContext';
 import {
@@ -24,10 +25,11 @@ import type { OrderRecord, OrderStatus, PaymentStatus, PaymentSubmissionRecord }
 
 export function AdminOrdersPage() {
   const { canManageOrders } = useStore();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [submissions, setSubmissions] = useState<PaymentSubmissionRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || 'all');
   const [selected, setSelected] = useState<OrderRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [reviewNote, setReviewNote] = useState('');
@@ -61,6 +63,11 @@ export function AdminOrdersPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const paramStatus = searchParams.get('status');
+    setStatusFilter(paramStatus || 'all');
+  }, [searchParams]);
 
   useEffect(() => {
     if (canManageOrders) load();
@@ -97,14 +104,16 @@ export function AdminOrdersPage() {
 
   const handleSave = async () => {
     if (!selected) return;
+    const savedOrderNum = selected.publicOrderNumber;
     setSaving(true);
     setNotice(null);
     setError(null);
     try {
       await updateOrderAdmin({ order: selected, ...editState });
-      setNotice('Order updated and customer timeline recorded.');
       await load();
-      setSelected((prev) => (prev ? { ...prev, ...editState } : null));
+      setNotice(`Order ${savedOrderNum} updated and customer timeline recorded.`);
+      // Auto-close edit panel ONLY after both save and refresh succeed.
+      setSelected(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update order.');
     } finally {
@@ -206,7 +215,11 @@ export function AdminOrdersPage() {
           <button
             key={f.k}
             type="button"
-            onClick={() => setStatusFilter(f.k)}
+            onClick={() => {
+              setStatusFilter(f.k);
+              if (f.k === 'all') setSearchParams({});
+              else setSearchParams({ status: f.k });
+            }}
             className={`h-9 cursor-pointer border px-3 text-[10.5px] uppercase tracking-[0.12em] ${
               statusFilter === f.k ? 'border-[#d8c39a] bg-[#d8c39a] text-[#0b0b0c]' : 'border-[rgba(243,237,226,0.18)] text-[#d4cec3]'
             }`}
@@ -215,6 +228,17 @@ export function AdminOrdersPage() {
           </button>
         ))}
       </div>
+
+      {notice && !selected && (
+        <p role="status" className="m-0 border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-[13px] text-emerald-200">
+          {notice}
+        </p>
+      )}
+      {error && !selected && (
+        <p role="alert" className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">
+          {error}
+        </p>
+      )}
 
       {loading ? (
         <p className="text-[14px] text-[#a69e90]">Loading orders...</p>
@@ -319,20 +343,56 @@ export function AdminOrdersPage() {
             <div className="space-y-3 text-[13px]">
               <p className="m-0 text-[11px] uppercase tracking-[0.16em] text-[#d8c39a]">Shipping Address</p>
               <p className="m-0 text-[#c7c0b3]">
-                {selected.shippingAddress.recipientName} — {selected.shippingAddress.addressLine1}
+                {selected.shippingAddress.recipientName} ({selected.shippingAddress.phone || selected.customerPhone}) — {selected.shippingAddress.addressLine1}
                 {selected.shippingAddress.addressLine2 ? `, ${selected.shippingAddress.addressLine2}` : ''}
                 , {selected.shippingAddress.city}, {selected.shippingAddress.district}, {selected.shippingAddress.state} – {selected.shippingAddress.postalCode}
               </p>
-              <p className="m-0 pt-2 text-[11px] uppercase tracking-[0.16em] text-[#d8c39a]">Items</p>
+              {selected.shippingAddress.deliveryInstructions && (
+                <p className="m-0 text-[12px] text-[#a69e90]">
+                  <strong className="text-[#d4cec3]">Delivery Instructions:</strong> {selected.shippingAddress.deliveryInstructions}
+                </p>
+              )}
+              {selected.customerNote && (
+                <p className="m-0 text-[12px] text-[#d4cec3]">
+                  <strong className="text-[#d8c39a]">Customer Note:</strong> {selected.customerNote}
+                </p>
+              )}
+              {selected.alterationNote && (
+                <p className="m-0 border-l-2 border-[#d8c39a] bg-[#141418] px-3 py-2 text-[12.5px] text-[#f3ede2]">
+                  <strong className="text-[#d8c39a]">Alteration Request:</strong> {selected.alterationNote}
+                </p>
+              )}
+              <p className="m-0 pt-2 text-[11px] uppercase tracking-[0.16em] text-[#d8c39a]">Items &amp; Pricing</p>
               <ul className="m-0 list-none space-y-1.5 p-0">
                 {selected.items.map((i, idx) => (
-                  <li key={idx} className="flex justify-between border-b border-[rgba(243,237,226,0.08)] pb-1">
-                    <span>{i.name} ({i.size}) × {i.quantity}</span>
-                    <span className="tabular-nums">{formatInr(i.lineTotalInr)}</span>
+                  <li key={idx} className="flex justify-between gap-3 border-b border-[rgba(243,237,226,0.08)] pb-1">
+                    <span>
+                      {i.name} ({i.size}) × {i.quantity}{' '}
+                      <span className="text-[11.5px] text-[#a69e90]">
+                        @ {formatInr(i.unitPriceInr)}
+                      </span>
+                    </span>
+                    <span className="shrink-0 tabular-nums">{formatInr(i.lineTotalInr)}</span>
                   </li>
                 ))}
               </ul>
-              <p className="m-0 text-[15px] font-semibold text-[#f3ede2]">Total: {formatInr(selected.totalInr)}</p>
+              <dl className="m-0 space-y-1 border-b border-[rgba(243,237,226,0.1)] pb-2 text-[12.5px] tabular-nums">
+                <div className="flex justify-between">
+                  <dt className="text-[#a69e90]">Subtotal</dt>
+                  <dd className="m-0 text-[#f3ede2]">{formatInr(selected.subtotalInr)}</dd>
+                </div>
+                {(selected.discountInr || 0) > 0 && (
+                  <div className="flex justify-between text-emerald-300">
+                    <dt>Discount{selected.couponCode ? ` (${selected.couponCode})` : ''}</dt>
+                    <dd className="m-0">− {formatInr(selected.discountInr || 0)}</dd>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <dt className="text-[#a69e90]">Shipping</dt>
+                  <dd className="m-0 text-[#f3ede2]">{formatInr(selected.shippingFeeInr || 0)}</dd>
+                </div>
+              </dl>
+              <p className="m-0 text-[15px] font-semibold text-[#f3ede2] tabular-nums">Total: {formatInr(selected.totalInr)}</p>
               <div className="border border-[rgba(216,195,154,0.22)] bg-[#141418] p-3.5 space-y-2">
                 <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#d8c39a]">
                   Payment &amp; UTR Details
