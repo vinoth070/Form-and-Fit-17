@@ -2725,6 +2725,7 @@ export async function fetchPublishedHomepageSections(): Promise<HomepagePublishe
 
 export async function fetchAllHomepageDraftsAdmin(): Promise<HomepageDraftRecord[]> {
   try {
+    await auth.authStateReady();
     const snap = await getDocs(query(collection(db, 'homepageDrafts'), limit(40)));
     const list = snap.docs.map((d) => d.data() as HomepageDraftRecord);
     list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
@@ -2933,14 +2934,28 @@ export async function unpublishHomepageSectionAdmin(
 }
 
 export async function reorderHomepageSectionsAdmin(
-  ordered: Array<{ key: HomepageSectionKey; sortOrder: number }>
+  ordered: Array<Omit<HomepageDraftRecord, 'updatedAt' | 'publishedAt'>>
 ): Promise<void> {
+  const user = auth.currentUser;
   try {
+    await auth.authStateReady();
     const batch = writeBatch(db);
     for (const entry of ordered) {
       batch.set(
         doc(db, 'homepageDrafts', entry.key),
-        { sortOrder: entry.sortOrder, hasUnpublishedChanges: true, updatedAt: serverTimestamp() },
+        {
+          key: entry.key,
+          label: String(entry.label || entry.key).slice(0, 120),
+          description: String(entry.description || '').slice(0, 320),
+          zone: entry.zone,
+          sortOrder: Number.isFinite(Number(entry.sortOrder)) ? Number(entry.sortOrder) : 0,
+          isEnabled: Boolean(entry.isEnabled),
+          status: entry.status === 'published' ? 'published' : 'draft',
+          hasUnpublishedChanges: true,
+          draft: sanitizeSectionContent(entry.draft || {}),
+          updatedBy: user?.email || user?.uid || 'admin',
+          updatedAt: serverTimestamp(),
+        },
         { merge: true }
       );
     }

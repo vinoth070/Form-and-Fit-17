@@ -347,6 +347,35 @@ service cloud.firestore {
         isStr(data.summary, 1, 400);
     }
 
+    function isValidHomepageDraft(data, sectionKey) {
+      return data.keys().hasAll(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'status', 'draft', 'updatedAt']) &&
+        data.keys().hasOnly(['key', 'label', 'description', 'zone', 'sortOrder', 'isEnabled', 'status', 'hasUnpublishedChanges', 'draft', 'updatedBy', 'updatedAt', 'publishedAt']) &&
+        isStr(data.key, 1, 64) &&
+        data.key == sectionKey &&
+        isStr(data.label, 1, 120) &&
+        isOptStr(data, 'description', 320) &&
+        data.zone in ['chrome', 'body'] &&
+        (data.sortOrder is int || data.sortOrder is float) &&
+        data.isEnabled is bool &&
+        data.status in ['draft', 'published'] &&
+        isOptBool(data, 'hasUnpublishedChanges') &&
+        data.draft is map &&
+        isOptStr(data, 'updatedBy', 160);
+    }
+
+    function isValidHomepagePublished(data, sectionKey) {
+      return data.keys().hasAll(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'isPublished', 'content', 'updatedAt']) &&
+        data.keys().hasOnly(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'isPublished', 'content', 'publishedAt', 'updatedAt']) &&
+        isStr(data.key, 1, 64) &&
+        data.key == sectionKey &&
+        isStr(data.label, 1, 120) &&
+        data.zone in ['chrome', 'body'] &&
+        (data.sortOrder is int || data.sortOrder is float) &&
+        data.isEnabled is bool &&
+        data.isPublished is bool &&
+        data.content is map;
+    }
+
     // ------------------------------------------------------------------------
     // Collection Rules
     // ------------------------------------------------------------------------
@@ -754,17 +783,10 @@ service cloud.firestore {
 
     // Host CMS: Homepage Section Drafts (STRICTLY Admin/Catalogue Staff ONLY — zero public read)
     match /homepageDrafts/{sectionKey} {
-      allow get, list: if isValidId(sectionKey) && (canManageCatalogue() || isAdminOrOwner());
-      allow create, update: if isValidId(sectionKey) && (canManageCatalogue() || isAdminOrOwner()) &&
-        incoming().keys().hasAll(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'status', 'draft', 'updatedAt']) &&
-        isStr(incoming().key, 1, 64) &&
-        incoming().key == sectionKey &&
-        isStr(incoming().label, 1, 120) &&
-        incoming().zone in ['chrome', 'body'] &&
-        (incoming().sortOrder is int || incoming().sortOrder is float) &&
-        incoming().isEnabled is bool &&
-        incoming().status in ['draft', 'published'] &&
-        incoming().draft is map &&
+      allow get: if isValidId(sectionKey) && canManageCatalogue();
+      allow list: if canManageCatalogue();
+      allow create, update: if isValidId(sectionKey) && canManageCatalogue() &&
+        isValidHomepageDraft(incoming(), sectionKey) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(sectionKey) && isAdminOrOwner();
     }
@@ -773,16 +795,8 @@ service cloud.firestore {
     match /homepagePublished/{sectionKey} {
       allow get: if isValidId(sectionKey);
       allow list: if true;
-      allow create, update: if isValidId(sectionKey) && (canManageCatalogue() || isAdminOrOwner()) &&
-        incoming().keys().hasAll(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'isPublished', 'content', 'updatedAt']) &&
-        isStr(incoming().key, 1, 64) &&
-        incoming().key == sectionKey &&
-        isStr(incoming().label, 1, 120) &&
-        incoming().zone in ['chrome', 'body'] &&
-        (incoming().sortOrder is int || incoming().sortOrder is float) &&
-        incoming().isEnabled is bool &&
-        incoming().isPublished is bool &&
-        incoming().content is map &&
+      allow create, update: if isValidId(sectionKey) && canManageCatalogue() &&
+        isValidHomepagePublished(incoming(), sectionKey) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(sectionKey) && isAdminOrOwner();
     }

@@ -384,9 +384,7 @@ export function AdminHomepagePage() {
       ...normalized,
     ]);
     try {
-      await reorderHomepageSectionsAdmin(
-        normalized.map((s) => ({ key: s.key, sortOrder: s.sortOrder }))
-      );
+      await reorderHomepageSectionsAdmin(normalized);
       setNotice('Section order saved to Draft. Click "Publish All Pending" to push the new order live.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save section order.');
