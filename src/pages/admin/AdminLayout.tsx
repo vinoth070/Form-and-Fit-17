@@ -36,6 +36,7 @@ const NAV_ITEMS = [
   { to: '/admin/customers', label: 'Customers', icon: Users },
   { to: '/admin/coupons', label: 'Coupons', icon: Tag },
   { to: '/admin/announcements', label: 'Announcements', icon: Megaphone },
+  { to: '/admin/homepage', label: 'Homepage CMS', icon: LayoutDashboard },
   { to: '/admin/runway', label: 'Runway CMS', icon: Sparkles },
   { to: '/admin/cms', label: 'Site CMS & Nav', icon: Globe },
   { to: '/admin/storage', label: 'Media & Storage', icon: HardDrive },

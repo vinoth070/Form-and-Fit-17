@@ -52,6 +52,11 @@ import type {
   CategoryRecord,
   CouponRecord,
   CustomerAddress,
+  HomepageCmsItem,
+  HomepageDraftRecord,
+  HomepagePublishedRecord,
+  HomepageSectionContent,
+  HomepageSectionKey,
   MediaAssetRecord,
   NavigationItemRecord,
   OrderItemSnapshot,
@@ -967,7 +972,7 @@ export async function uploadPublicImage(params: {
 
   const canonicalFolder = resolveCanonicalFolder(params.folder);
   const requestedVisibility: 'draft' | 'published' =
-    canonicalFolder === 'products' && params.visibility === 'draft' ? 'draft' : 'published';
+    canonicalFolder !== 'payment-qr' && params.visibility === 'draft' ? 'draft' : 'published';
   const compressed = await compressImageFile(params.file);
   if (compressed.blob.size > MAX_MEDIA_UPLOAD_BYTES) {
     throw new Error('Processed image exceeds the 10 MB maximum upload limit.');
@@ -2499,9 +2504,15 @@ export async function saveRunwayModelAdmin(
     name: String(item.name || '').trim().slice(0, 120),
     category: String(item.category || 'Menswear').trim().slice(0, 60),
     image: String(item.image || '').trim().slice(0, 1000),
+    ...(item.imageStoragePath ? { imageStoragePath: item.imageStoragePath.slice(0, 400) } : {}),
+    ...(item.imageBucket ? { imageBucket: item.imageBucket.slice(0, 100) } : {}),
+    ...(item.imageIsPrivateDraft !== undefined
+      ? { imageIsPrivateDraft: Boolean(item.imageIsPrivateDraft) }
+      : {}),
     description: String(item.description || '').trim().slice(0, 260),
     isNew: Boolean(item.isNew),
     outOfStock: Boolean(item.outOfStock),
+    isPublished: item.isPublished === undefined ? true : Boolean(item.isPublished),
   }));
 
   const payload = {
@@ -2511,6 +2522,10 @@ export async function saveRunwayModelAdmin(
     modelImageUrl: String(input.modelImageUrl || '').trim().slice(0, 1000),
     ...(input.modelImageStoragePath
       ? { modelImageStoragePath: input.modelImageStoragePath.slice(0, 400) }
+      : {}),
+    ...(input.modelImageBucket ? { modelImageBucket: input.modelImageBucket.slice(0, 100) } : {}),
+    ...(input.modelImageIsPrivateDraft !== undefined
+      ? { modelImageIsPrivateDraft: Boolean(input.modelImageIsPrivateDraft) }
       : {}),
     editorialNote: String(input.editorialNote || '').trim().slice(0, 500),
     sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : 0,
@@ -2627,5 +2642,352 @@ export async function deleteNavigationItemAdmin(id: string, label: string): Prom
     handleFirestoreError(err, OperationType.DELETE, `navigationItems/${id}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Host CMS: Complete Homepage Management (Strict Draft vs Published Isolation)
+// ---------------------------------------------------------------------------
+function sanitizeCmsExtra(extra?: Record<string, string>): Record<string, string> | undefined {
+  if (!extra || typeof extra !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(extra)) {
+    const cleanKey = String(k).trim().slice(0, 60);
+    if (!cleanKey) continue;
+    out[cleanKey] = String(v ?? '').slice(0, 1200);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeCmsItem(item: HomepageCmsItem, idx: number): HomepageCmsItem {
+  const cleanExtra = sanitizeCmsExtra(item.extra);
+  return {
+    id: String(item.id || generateId('item')).slice(0, 80),
+    title: String(item.title || '').trim().slice(0, 160),
+    ...(item.subtitle !== undefined ? { subtitle: String(item.subtitle || '').slice(0, 260) } : {}),
+    ...(item.description !== undefined
+      ? { description: String(item.description || '').slice(0, 800) }
+      : {}),
+    ...(item.label !== undefined ? { label: String(item.label || '').slice(0, 140) } : {}),
+    ...(item.category !== undefined ? { category: String(item.category || '').slice(0, 180) } : {}),
+    ...(item.tag !== undefined ? { tag: String(item.tag || '').slice(0, 60) } : {}),
+    ...(item.imageUrl !== undefined ? { imageUrl: String(item.imageUrl || '').trim().slice(0, 1200) } : {}),
+    ...(item.imageStoragePath ? { imageStoragePath: String(item.imageStoragePath).slice(0, 400) } : {}),
+    ...(item.imageBucket ? { imageBucket: String(item.imageBucket).slice(0, 100) } : {}),
+    ...(item.imageIsPrivateDraft !== undefined
+      ? { imageIsPrivateDraft: Boolean(item.imageIsPrivateDraft) }
+      : {}),
+    ...(item.linkUrl !== undefined ? { linkUrl: String(item.linkUrl || '').trim().slice(0, 500) } : {}),
+    ...(item.productId ? { productId: String(item.productId).slice(0, 128) } : {}),
+    ...(item.productSlug ? { productSlug: String(item.productSlug).slice(0, 140) } : {}),
+    isPublished: Boolean(item.isPublished),
+    sortOrder: Number.isFinite(Number(item.sortOrder)) ? Number(item.sortOrder) : idx + 1,
+    ...(cleanExtra ? { extra: cleanExtra } : {}),
+  };
+}
+
+function sanitizeSectionContent(content: HomepageSectionContent): HomepageSectionContent {
+  const cleanExtra = sanitizeCmsExtra(content.extra);
+  const cleanItems = Array.isArray(content.items)
+    ? content.items.slice(0, 40).map((it, idx) => sanitizeCmsItem(it, idx))
+    : undefined;
+  return {
+    ...(content.eyebrow !== undefined ? { eyebrow: String(content.eyebrow || '').slice(0, 140) } : {}),
+    ...(content.heading !== undefined ? { heading: String(content.heading || '').slice(0, 200) } : {}),
+    ...(content.subtitle !== undefined ? { subtitle: String(content.subtitle || '').slice(0, 500) } : {}),
+    ...(content.body !== undefined ? { body: String(content.body || '').slice(0, 2000) } : {}),
+    ...(content.ctaLabel !== undefined ? { ctaLabel: String(content.ctaLabel || '').slice(0, 80) } : {}),
+    ...(content.ctaHref !== undefined ? { ctaHref: String(content.ctaHref || '').slice(0, 500) } : {}),
+    ...(content.secondaryCtaLabel !== undefined
+      ? { secondaryCtaLabel: String(content.secondaryCtaLabel || '').slice(0, 80) }
+      : {}),
+    ...(content.secondaryCtaHref !== undefined
+      ? { secondaryCtaHref: String(content.secondaryCtaHref || '').slice(0, 500) }
+      : {}),
+    ...(content.mediaUrl !== undefined ? { mediaUrl: String(content.mediaUrl || '').trim().slice(0, 1200) } : {}),
+    ...(content.mediaStoragePath ? { mediaStoragePath: String(content.mediaStoragePath).slice(0, 400) } : {}),
+    ...(content.mediaBucket ? { mediaBucket: String(content.mediaBucket).slice(0, 100) } : {}),
+    ...(content.mediaIsPrivateDraft !== undefined
+      ? { mediaIsPrivateDraft: Boolean(content.mediaIsPrivateDraft) }
+      : {}),
+    ...(content.videoUrl !== undefined ? { videoUrl: String(content.videoUrl || '').trim().slice(0, 1000) } : {}),
+    ...(cleanExtra ? { extra: cleanExtra } : {}),
+    ...(cleanItems ? { items: cleanItems } : {}),
+  };
+}
+
+export async function fetchPublishedHomepageSections(): Promise<HomepagePublishedRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'homepagePublished'), limit(30)));
+    return snap.docs.map((d) => d.data() as HomepagePublishedRecord);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAllHomepageDraftsAdmin(): Promise<HomepageDraftRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'homepageDrafts'), limit(40)));
+    const list = snap.docs.map((d) => d.data() as HomepageDraftRecord);
+    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'homepageDrafts');
+  }
+}
+
+export async function saveHomepageDraftAdmin(
+  record: Omit<HomepageDraftRecord, 'updatedAt' | 'publishedAt'>
+): Promise<void> {
+  const user = auth.currentUser;
+  const cleanDraft = sanitizeSectionContent(record.draft);
+  const payload = {
+    key: record.key,
+    label: String(record.label || record.key).slice(0, 120),
+    description: String(record.description || '').slice(0, 320),
+    zone: record.zone,
+    sortOrder: Number.isFinite(Number(record.sortOrder)) ? Number(record.sortOrder) : 0,
+    isEnabled: Boolean(record.isEnabled),
+    status: record.status,
+    hasUnpublishedChanges: true,
+    draft: cleanDraft,
+    updatedBy: user?.email || user?.uid || 'admin',
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'homepageDrafts', record.key), payload, { merge: true });
+    await recordAuditLog({
+      action: 'SAVE_HOMEPAGE_DRAFT',
+      entityType: 'homepageSection',
+      entityId: record.key,
+      summary: `Saved draft for homepage section "${payload.label}"`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `homepageDrafts/${record.key}`);
+  }
+}
+
+/**
+ * Promotes any private draft images referenced inside a section's draft content
+ * from `form-fit-private-drafts` to `form-fit-media` before publishing.
+ * Leaves already-public URLs and existing published assets completely untouched.
+ */
+async function promoteSectionDraftMedia(
+  content: HomepageSectionContent
+): Promise<HomepageSectionContent> {
+  const next = structuredClone(content);
+
+  if (next.mediaIsPrivateDraft && next.mediaStoragePath && !next.mediaStoragePath.startsWith('payment-qr/')) {
+    const promoted = await promoteProductImageVisibility({
+      storagePath: next.mediaStoragePath,
+      direction: 'publish',
+    });
+    if (promoted.publicUrl) {
+      next.mediaUrl = promoted.publicUrl;
+      next.mediaBucket = promoted.bucket;
+      next.mediaIsPrivateDraft = false;
+    }
+  }
+
+  if (Array.isArray(next.items)) {
+    const updatedItems: HomepageCmsItem[] = [];
+    for (const item of next.items) {
+      if (
+        item.isPublished &&
+        item.imageIsPrivateDraft &&
+        item.imageStoragePath &&
+        !item.imageStoragePath.startsWith('payment-qr/')
+      ) {
+        const promoted = await promoteProductImageVisibility({
+          storagePath: item.imageStoragePath,
+          direction: 'publish',
+        });
+        updatedItems.push({
+          ...item,
+          imageUrl: promoted.publicUrl || item.imageUrl,
+          imageBucket: promoted.bucket,
+          imageIsPrivateDraft: false,
+        });
+      } else {
+        updatedItems.push(item);
+      }
+    }
+    next.items = updatedItems;
+  }
+
+  return next;
+}
+
+export async function publishHomepageSectionAdmin(
+  record: Omit<HomepageDraftRecord, 'updatedAt' | 'publishedAt'>
+): Promise<HomepageSectionContent> {
+  const user = auth.currentUser;
+  const promotedContent = await promoteSectionDraftMedia(sanitizeSectionContent(record.draft));
+
+  // Public snapshot contains ONLY explicitly published items (never private draft URLs or unpublished items).
+  const publicContent: HomepageSectionContent = {
+    ...promotedContent,
+    ...(promotedContent.mediaIsPrivateDraft ? { mediaUrl: '', mediaStoragePath: undefined, mediaBucket: undefined } : {}),
+    ...(Array.isArray(promotedContent.items)
+      ? {
+          items: promotedContent.items
+            .filter((it) => it.isPublished === true)
+            .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))
+            .map((it) =>
+              it.imageIsPrivateDraft
+                ? { ...it, imageUrl: '', imageStoragePath: undefined, imageBucket: undefined }
+                : it
+            ),
+        }
+      : {}),
+  };
+
+  try {
+    await setDoc(doc(db, 'homepagePublished', record.key), {
+      key: record.key,
+      label: String(record.label || record.key).slice(0, 120),
+      zone: record.zone,
+      sortOrder: Number.isFinite(Number(record.sortOrder)) ? Number(record.sortOrder) : 0,
+      isEnabled: Boolean(record.isEnabled),
+      isPublished: true,
+      content: sanitizeSectionContent(publicContent),
+      publishedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(
+      doc(db, 'homepageDrafts', record.key),
+      {
+        key: record.key,
+        label: String(record.label || record.key).slice(0, 120),
+        description: String(record.description || '').slice(0, 320),
+        zone: record.zone,
+        sortOrder: Number.isFinite(Number(record.sortOrder)) ? Number(record.sortOrder) : 0,
+        isEnabled: Boolean(record.isEnabled),
+        status: 'published',
+        hasUnpublishedChanges: false,
+        draft: sanitizeSectionContent(promotedContent),
+        publishedAt: serverTimestamp(),
+        updatedBy: user?.email || user?.uid || 'admin',
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    await recordAuditLog({
+      action: 'PUBLISH_HOMEPAGE_SECTION',
+      entityType: 'homepageSection',
+      entityId: record.key,
+      summary: `Published homepage section "${record.label}" (${record.isEnabled ? 'visible' : 'hidden'})`,
+    });
+
+    return promotedContent;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `homepagePublished/${record.key}`);
+  }
+}
+
+export async function unpublishHomepageSectionAdmin(
+  record: Omit<HomepageDraftRecord, 'updatedAt' | 'publishedAt'>
+): Promise<void> {
+  const user = auth.currentUser;
+  try {
+    // Store an explicit unpublished/hidden state so public storefront hides it strictly (no fallback).
+    await setDoc(doc(db, 'homepagePublished', record.key), {
+      key: record.key,
+      label: String(record.label || record.key).slice(0, 120),
+      zone: record.zone,
+      sortOrder: Number.isFinite(Number(record.sortOrder)) ? Number(record.sortOrder) : 0,
+      isEnabled: false,
+      isPublished: false,
+      content: {},
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(
+      doc(db, 'homepageDrafts', record.key),
+      {
+        key: record.key,
+        label: String(record.label || record.key).slice(0, 120),
+        description: String(record.description || '').slice(0, 320),
+        zone: record.zone,
+        sortOrder: Number.isFinite(Number(record.sortOrder)) ? Number(record.sortOrder) : 0,
+        isEnabled: false,
+        status: 'draft',
+        hasUnpublishedChanges: false,
+        draft: sanitizeSectionContent(record.draft),
+        updatedBy: user?.email || user?.uid || 'admin',
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    await recordAuditLog({
+      action: 'UNPUBLISH_HOMEPAGE_SECTION',
+      entityType: 'homepageSection',
+      entityId: record.key,
+      summary: `Unpublished homepage section "${record.label}"`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `homepagePublished/${record.key}`);
+  }
+}
+
+export async function reorderHomepageSectionsAdmin(
+  ordered: Array<{ key: HomepageSectionKey; sortOrder: number }>
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    for (const entry of ordered) {
+      batch.set(
+        doc(db, 'homepageDrafts', entry.key),
+        { sortOrder: entry.sortOrder, hasUnpublishedChanges: true, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'homepageDrafts');
+  }
+}
+
+export async function initializeHomepageCmsFromDefaults(
+  defaults: Array<Omit<HomepageDraftRecord, 'updatedAt' | 'publishedAt'>>
+): Promise<void> {
+  const existing = await fetchAllHomepageDraftsAdmin();
+  const existingKeys = new Set(existing.map((d) => d.key));
+  const user = auth.currentUser;
+
+  for (const def of defaults) {
+    if (existingKeys.has(def.key)) continue;
+    const clean = sanitizeSectionContent(def.draft);
+    await setDoc(doc(db, 'homepageDrafts', def.key), {
+      ...def,
+      draft: clean,
+      updatedBy: user?.email || user?.uid || 'admin',
+      updatedAt: serverTimestamp(),
+      publishedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'homepagePublished', def.key), {
+      key: def.key,
+      label: def.label,
+      zone: def.zone,
+      sortOrder: def.sortOrder,
+      isEnabled: def.isEnabled,
+      isPublished: true,
+      content: clean,
+      publishedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await recordAuditLog({
+    action: 'INITIALIZE_HOMEPAGE_CMS',
+    entityType: 'homepageSection',
+    entityId: 'all',
+    summary: 'Initialized Homepage CMS sections from current live storefront content',
+  });
+}
+
+
 
 

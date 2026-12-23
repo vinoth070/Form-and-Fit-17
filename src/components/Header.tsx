@@ -1,6 +1,7 @@
 import { Heart, MapPin, Menu, Shield, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { useStore } from '../context/StoreContext';
 import { BRAND } from '../data/brand';
 import { fetchVisibleNavigationItems } from '../lib/firestoreService';
@@ -81,6 +82,12 @@ export function InstagramGlyph({ size = 16 }: { size?: number }) {
 
 export function Header() {
   const { cartCount, wishlistCount, user, isAnyStaff } = useStore();
+  const { getSectionContent } = useHomepageCms();
+  const headerCms = getSectionContent('header');
+  const brandName = headerCms?.heading || BRAND.name;
+  const brandDescriptor = headerCms?.subtitle || BRAND.descriptor;
+  const brandLogoUrl = headerCms?.mediaUrl || BRAND.logoUrl;
+
   const location = useLocation();
   const isHome = location.pathname === '/';
 
@@ -160,20 +167,20 @@ export function Header() {
         <Link
           to="/"
           className="brand"
-          aria-label={`${BRAND.name} ${BRAND.descriptor} home`}
+          aria-label={`${brandName} ${brandDescriptor} home`}
         >
           <span className="brand-logo-wrap">
             <img
-              src={BRAND.logoUrl}
-              alt={`${BRAND.name} circular mark`}
+              src={brandLogoUrl}
+              alt={`${brandName} circular mark`}
               width={50}
               height={50}
               referrerPolicy="no-referrer"
             />
           </span>
           <span className="brand-text">
-            <span className="brand-wordmark">{BRAND.name}</span>
-            <span className="brand-descriptor">{BRAND.descriptor}</span>
+            <span className="brand-wordmark">{brandName}</span>
+            <span className="brand-descriptor">{brandDescriptor}</span>
           </span>
         </Link>
 

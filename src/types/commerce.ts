@@ -417,9 +417,13 @@ export interface RunwayModelItem {
   name: string;
   category: string;
   image: string;
+  imageStoragePath?: string;
+  imageBucket?: string;
+  imageIsPrivateDraft?: boolean;
   description?: string;
   isNew?: boolean;
   outOfStock?: boolean;
+  isPublished?: boolean;
 }
 
 export interface RunwayModelRecord {
@@ -429,6 +433,8 @@ export interface RunwayModelRecord {
   alt: string;
   modelImageUrl: string;
   modelImageStoragePath?: string;
+  modelImageBucket?: string;
+  modelImageIsPrivateDraft?: boolean;
   editorialNote?: string;
   sortOrder: number;
   items: RunwayModelItem[];
@@ -449,3 +455,87 @@ export interface NavigationItemRecord {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type HomepageSectionKey =
+  | 'announcement_bar'
+  | 'header'
+  | 'runway'
+  | 'typographic_story'
+  | 'featured_collections'
+  | 'fashion_discovery'
+  | 'collection_gallery'
+  | 'new_arrivals'
+  | 'editorial_showcase'
+  | 'accessories'
+  | 'about'
+  | 'store_experience'
+  | 'visit'
+  | 'contact'
+  | 'app_install'
+  | 'footer';
+
+export interface HomepageCmsItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  label?: string;
+  category?: string;
+  tag?: string;
+  imageUrl?: string;
+  imageStoragePath?: string;
+  imageBucket?: string;
+  imageIsPrivateDraft?: boolean;
+  linkUrl?: string;
+  productId?: string;
+  productSlug?: string;
+  isPublished: boolean;
+  sortOrder: number;
+  extra?: Record<string, string>;
+}
+
+export interface HomepageSectionContent {
+  eyebrow?: string;
+  heading?: string;
+  subtitle?: string;
+  body?: string;
+  ctaLabel?: string;
+  ctaHref?: string;
+  secondaryCtaLabel?: string;
+  secondaryCtaHref?: string;
+  mediaUrl?: string;
+  mediaStoragePath?: string;
+  mediaBucket?: string;
+  mediaIsPrivateDraft?: boolean;
+  videoUrl?: string;
+  extra?: Record<string, string>;
+  items?: HomepageCmsItem[];
+}
+
+export interface HomepageDraftRecord {
+  key: HomepageSectionKey;
+  label: string;
+  description: string;
+  zone: 'chrome' | 'body';
+  sortOrder: number;
+  isEnabled: boolean;
+  status: 'draft' | 'published';
+  hasUnpublishedChanges: boolean;
+  draft: HomepageSectionContent;
+  publishedAt?: unknown;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
+export interface HomepagePublishedRecord {
+  key: HomepageSectionKey;
+  label: string;
+  zone: 'chrome' | 'body';
+  sortOrder: number;
+  isEnabled: boolean;
+  isPublished: boolean;
+  content: HomepageSectionContent;
+  publishedAt?: unknown;
+  updatedAt?: unknown;
+}
+

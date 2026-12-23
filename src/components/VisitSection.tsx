@@ -1,5 +1,6 @@
 import { ExternalLink, MapPin, Star, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { BRAND, DAYS_OF_WEEK } from '../data/brand';
 
 function getTodayName(): string {
@@ -16,6 +17,22 @@ function isWithinStandardHours(date: Date): boolean {
 }
 
 export function VisitSection() {
+  const { getSectionContent } = useHomepageCms();
+  const cms = getSectionContent('visit');
+  const eyebrow = cms?.eyebrow || 'Store Location';
+  const heading = cms?.heading || `Visit ${BRAND.name}`;
+  const exteriorUrl = cms?.mediaUrl || BRAND.storeExteriorUrl;
+  const ctaLabel = cms?.ctaLabel || 'Get Directions';
+  const mapsUrl = cms?.ctaHref || BRAND.mapsUrl;
+  const rating = cms?.extra?.rating || BRAND.rating;
+  const reviewCount = cms?.extra?.reviewCount || String(BRAND.reviewCount);
+  const address = cms?.extra?.address || BRAND.address;
+  const secondaryLocation = cms?.extra?.secondaryLocation || BRAND.secondaryLocation;
+  const phoneDisplay = cms?.extra?.phoneDisplay || BRAND.phoneDisplay;
+  const phoneHref = cms?.extra?.phoneHref || BRAND.phoneHref;
+  const hoursLabel = cms?.extra?.hoursLabel || BRAND.hoursLabel;
+  const hoursNote = cms?.extra?.hoursNote || BRAND.hoursNote;
+
   const [today, setToday] = useState<string>(() => getTodayName());
   const [selectedDay, setSelectedDay] = useState<string>(() => getTodayName());
   const [isOpenNow, setIsOpenNow] = useState<boolean>(() => isWithinStandardHours(new Date()));
@@ -85,25 +102,23 @@ export function VisitSection() {
         <div className="mb-12 flex flex-col justify-between gap-6 border-b border-[rgba(243,237,226,0.12)] pb-8 md:flex-row md:items-end">
           <div>
             <p className="m-0 text-[11px] font-medium uppercase tracking-[0.22em] text-[#d8c39a]">
-              Store Location
+              {eyebrow}
             </p>
             <h2
               id="visit-heading"
               className="mt-3 font-display text-[clamp(2.4rem,4.4vw,3.7rem)] font-normal leading-[1.03] tracking-[-0.015em] text-[#f3ede2]"
             >
-              Visit {BRAND.name}
+              {heading}
             </h2>
           </div>
 
           <div className="flex items-center gap-2.5 text-[14px] text-[#f3ede2]">
             <Star size={16} className="fill-[#d8c39a] text-[#d8c39a]" aria-hidden="true" />
-            <span className="font-medium tabular-nums">{BRAND.rating}</span>
+            <span className="font-medium tabular-nums">{rating}</span>
             <span className="text-[#a69e90]" aria-hidden="true">
               ·
             </span>
-            <span className="text-[#a69e90] tabular-nums">
-              {BRAND.reviewCount} Google reviews
-            </span>
+            <span className="text-[#a69e90] tabular-nums">{reviewCount} Google reviews</span>
           </div>
         </div>
 
@@ -118,7 +133,7 @@ export function VisitSection() {
             >
               <div className="relative h-full min-h-[380px] w-full aspect-[4/5] lg:aspect-auto">
                 <img
-                  src={BRAND.storeExteriorUrl}
+                  src={exteriorUrl}
                   alt="FORM & FIT — MEN'S WEAR store exterior on Dharapuram Main Road, Tiruppur"
                   loading="lazy"
                   decoding="async"
@@ -130,7 +145,7 @@ export function VisitSection() {
                     Store Exterior · Click to Enlarge
                   </p>
                   <p className="mt-1 text-[13px] text-[#f3ede2]">
-                    {BRAND.name} — {BRAND.secondaryLocation}
+                    {BRAND.name} — {secondaryLocation}
                   </p>
                 </div>
               </div>
@@ -144,27 +159,27 @@ export function VisitSection() {
                 <p className="m-0 text-[10px] font-medium uppercase tracking-[0.2em] text-[#d8c39a]">
                   Full Address
                 </p>
-                <p className="mt-2.5 text-[16px] leading-relaxed text-[#f3ede2]">{BRAND.address}</p>
-                <p className="mt-2 text-[13px] text-[#a69e90]">{BRAND.secondaryLocation}</p>
+                <p className="mt-2.5 text-[16px] leading-relaxed text-[#f3ede2]">{address}</p>
+                <p className="mt-2 text-[13px] text-[#a69e90]">{secondaryLocation}</p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
                 <a
-                  href={BRAND.mapsUrl}
+                  href={mapsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn-champagne inline-flex min-h-[48px] items-center justify-center gap-2.5 px-6 text-[13px] font-semibold tracking-[0.04em] transition-colors"
                 >
                   <MapPin size={17} strokeWidth={1.8} aria-hidden="true" />
-                  <span>Get Directions</span>
+                  <span>{ctaLabel}</span>
                   <ExternalLink size={14} strokeWidth={1.7} aria-hidden="true" />
                 </a>
 
                 <a
-                  href={BRAND.phoneHref}
+                  href={phoneHref}
                   className="btn-outline-luxury inline-flex min-h-[48px] items-center justify-center gap-2 px-5 text-[13px] font-medium tabular-nums transition-colors"
                 >
-                  <span>{BRAND.phoneDisplay}</span>
+                  <span>{phoneDisplay}</span>
                 </a>
               </div>
             </div>
@@ -186,7 +201,7 @@ export function VisitSection() {
                   </p>
                 </div>
                 <span className="text-[12px] font-medium text-[#f3ede2] tabular-nums">
-                  {selectedDay}: {BRAND.hoursLabel}
+                  {selectedDay}: {hoursLabel}
                 </span>
               </div>
 
@@ -237,7 +252,7 @@ export function VisitSection() {
                           isToday ? 'font-medium text-[#f3ede2]' : ''
                         }`}
                       >
-                        {BRAND.hoursLabel}
+                        {hoursLabel}
                       </span>
                     </button>
                   );
@@ -245,7 +260,7 @@ export function VisitSection() {
               </div>
 
               <p className="mt-4 text-[12px] leading-relaxed text-[#a69e90]">
-                {BRAND.hoursNote} Status shown is based on your device&apos;s local clock against
+                {hoursNote} Status shown is based on your device&apos;s local clock against
                 standard hours; please call ahead on holidays to confirm availability.
               </p>
             </div>
@@ -280,7 +295,7 @@ export function VisitSection() {
           </div>
           <div className="flex max-h-[80vh] w-full max-w-[920px] items-center justify-center overflow-hidden border border-[rgba(243,237,226,0.14)] bg-[#0f0f11]">
             <img
-              src={BRAND.storeExteriorUrl}
+              src={exteriorUrl}
               alt="FORM & FIT — MEN'S WEAR store exterior on Dharapuram Main Road, Tiruppur"
               referrerPolicy="no-referrer"
               className="max-h-[80vh] w-auto max-w-full object-contain"

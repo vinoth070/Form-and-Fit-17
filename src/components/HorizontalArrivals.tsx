@@ -1,10 +1,38 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { COLLECTION_IMAGES, type CollectionImage } from '../data/brand';
 
-const ARRIVALS_ITEMS = COLLECTION_IMAGES.slice(8, 18);
+const DEFAULT_ARRIVALS_ITEMS = COLLECTION_IMAGES.slice(8, 18);
 
 export function HorizontalArrivals() {
+  const { getSectionContent } = useHomepageCms();
+  const cms = getSectionContent('new_arrivals');
+  const eyebrow = cms?.eyebrow || 'Horizontal Showcase';
+  const heading = cms?.heading || 'New Arrivals Edit';
+  const subtitle =
+    cms?.subtitle ||
+    'Drag or swipe horizontally through recent in-store photographs. Tap any piece to inspect it full screen.';
+
+  const arrivalsItems: CollectionImage[] = useMemo(
+    () =>
+      Array.isArray(cms?.items)
+        ? [...cms!.items]
+            .filter((it) => it.isPublished && it.imageUrl)
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+            .map((it, idx) => ({
+              id: idx + 1,
+              src: it.imageUrl || '',
+              alt: it.title || it.label || `Arrival ${idx + 1}`,
+              label: it.label || it.title || `Arrival ${idx + 1}`,
+              categories: [],
+              fabricNote: it.description || '',
+              aspect: 'portrait',
+            }))
+        : DEFAULT_ARRIVALS_ITEMS,
+    [cms]
+  );
+
   const trackRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const dragState = useRef({ active: false, startX: 0, scrollLeft: 0, moved: false });
@@ -43,12 +71,15 @@ export function HorizontalArrivals() {
     setDragging(false);
   };
 
-  const stepViewer = useCallback((dir: 1 | -1) => {
-    setViewerIdx((prev) => {
-      if (prev === null) return null;
-      return (prev + dir + ARRIVALS_ITEMS.length) % ARRIVALS_ITEMS.length;
-    });
-  }, []);
+  const stepViewer = useCallback(
+    (dir: 1 | -1) => {
+      setViewerIdx((prev) => {
+        if (prev === null || arrivalsItems.length === 0) return null;
+        return (prev + dir + arrivalsItems.length) % arrivalsItems.length;
+      });
+    },
+    [arrivalsItems.length]
+  );
 
   useEffect(() => {
     if (viewerIdx === null) return;
@@ -63,7 +94,7 @@ export function HorizontalArrivals() {
   }, [viewerIdx, stepViewer]);
 
   const activeImg: CollectionImage | null =
-    viewerIdx !== null ? ARRIVALS_ITEMS[viewerIdx] : null;
+    viewerIdx !== null ? arrivalsItems[viewerIdx] : null;
 
   return (
     <section
@@ -75,18 +106,15 @@ export function HorizontalArrivals() {
         <div className="flex flex-col justify-between gap-6 pb-10 sm:flex-row sm:items-end">
           <div className="max-w-xl">
             <p className="m-0 text-[11px] font-medium uppercase tracking-[0.22em] text-[#d8c39a]">
-              Horizontal Showcase
+              {eyebrow}
             </p>
             <h2
               id="arrivals-heading"
               className="mt-3 font-display text-[clamp(2.2rem,4vw,3.4rem)] font-normal leading-[1.04] tracking-[-0.015em] text-[#f3ede2]"
             >
-              New Arrivals Edit
+              {heading}
             </h2>
-            <p className="mt-3 text-[14px] leading-relaxed text-[#a69e90]">
-              Drag or swipe horizontally through recent in-store photographs. Tap any piece to
-              inspect it full screen.
-            </p>
+            <p className="mt-3 text-[14px] leading-relaxed text-[#a69e90]">{subtitle}</p>
           </div>
 
           <div className="flex items-center gap-2.5 self-start sm:self-end">
@@ -120,7 +148,7 @@ export function HorizontalArrivals() {
           dragging ? 'cursor-grabbing select-none' : 'cursor-grab'
         }`}
       >
-        {ARRIVALS_ITEMS.map((item, idx) => (
+        {arrivalsItems.map((item, idx) => (
           <button
             key={item.id}
             type="button"
@@ -181,7 +209,7 @@ export function HorizontalArrivals() {
           <div className="mb-4 flex w-full max-w-[1000px] items-center justify-between">
             <p className="m-0 text-[12px] uppercase tracking-[0.18em] text-[#d8c39a] tabular-nums">
               {String(viewerIdx + 1).padStart(2, '0')} /{' '}
-              {String(ARRIVALS_ITEMS.length).padStart(2, '0')} · {activeImg.label}
+              {String(arrivalsItems.length).padStart(2, '0')} · {activeImg.label}
             </p>
             <button
               ref={closeRef}

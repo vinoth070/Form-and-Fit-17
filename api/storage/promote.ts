@@ -7,7 +7,7 @@ import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 
 const PUBLIC_BUCKET = 'form-fit-media';
 const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
-const SAFE_PRODUCT_PATH_RE = /^products\/[a-zA-Z0-9._-]+$/;
+const SAFE_PROMOTABLE_PATH_RE = /^(products|banners|categories|other)\/[a-zA-Z0-9._-]+$/;
 const SIGNED_URL_TTL_SECONDS = 3600;
 
 function parseJsonBody(raw: unknown): Record<string, unknown> | null {
@@ -61,9 +61,9 @@ export default async function handler(req: any, res: any) {
     return res.status(400).json({ error: 'Invalid direction. Expected "publish" or "unpublish".' });
   }
 
-  if (!SAFE_PRODUCT_PATH_RE.test(storagePath) || storagePath.includes('..')) {
+  if (!SAFE_PROMOTABLE_PATH_RE.test(storagePath) || storagePath.includes('..')) {
     return res.status(400).json({
-      error: 'Invalid product image path. Expected "products/<filename>".',
+      error: 'Invalid media image path. Expected "<products|banners|categories|other>/<filename>".',
     });
   }
 

@@ -1,12 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 
-const LINES = [
+const DEFAULT_LINES = [
   { text: 'STYLE IS AN EXPRESSION.', accent: false },
   { text: 'DEFINED BY FORM.', accent: true },
   { text: 'PERFECT STYLE FOR EVERY MAN.', accent: false },
 ];
 
 export function TypographicStory() {
+  const { getSectionContent } = useHomepageCms();
+  const cms = getSectionContent('typographic_story');
+  const eyebrow = cms?.eyebrow || 'Editorial Statement';
+  const lines = Array.isArray(cms?.items)
+    ? cms!.items
+        .filter((it) => it.isPublished && it.title.trim())
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((it) => ({ text: it.title, accent: it.tag === 'accent' }))
+    : DEFAULT_LINES;
+
   const sectionRef = useRef<HTMLElement | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -48,11 +59,11 @@ export function TypographicStory() {
 
       <div className="relative mx-auto max-w-[1320px] px-6 text-center sm:px-10 lg:px-14">
         <p className="m-0 text-[11px] font-medium uppercase tracking-[0.26em] text-[#d8c39a]">
-          Editorial Statement
+          {eyebrow}
         </p>
 
         <div className="mt-10 flex flex-col items-center gap-5 sm:gap-7">
-          {LINES.map((line) => (
+          {lines.map((line) => (
             <p
               key={line.text}
               className={`m-0 flex flex-wrap justify-center gap-x-[0.28em] font-display text-[clamp(2rem,5.4vw,4.7rem)] font-normal leading-[1.06] tracking-[0.02em] ${

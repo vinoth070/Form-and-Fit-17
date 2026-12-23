@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { BRAND } from '../data/brand';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { MagneticButton } from './MagneticLink';
@@ -24,6 +25,16 @@ function detectDevice(): InstallDevice {
 }
 
 export function AppInstallSection() {
+  const { getSectionContent } = useHomepageCms();
+  const cms = getSectionContent('app_install');
+  const eyebrow = cms?.eyebrow || `${BRAND.name} Web App`;
+  const heading = cms?.heading || 'TAKE FORM & FIT WITH YOU';
+  const subtitle =
+    cms?.subtitle ||
+    'Discover our latest styles and access FORM & FIT directly from your home screen.';
+  const ctaLabel = cms?.ctaLabel || 'INSTALL APP';
+  const iconUrl = cms?.mediaUrl || BRAND.logoUrl;
+
   const { isInstallable, isInstalled, isIOS, outcome, install } = usePWAInstall();
   const sectionRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -129,7 +140,7 @@ export function AppInstallSection() {
               }`}
             >
               <img
-                src={BRAND.logoUrl}
+                src={iconUrl}
                 alt={`${BRAND.name} app icon`}
                 className="h-full w-full scale-[1.07] object-cover object-center"
                 referrerPolicy="no-referrer"
@@ -139,18 +150,18 @@ export function AppInstallSection() {
 
           <p className="m-0 inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.24em] text-[#d8c39a]">
             <Smartphone size={13} strokeWidth={1.7} aria-hidden="true" />
-            <span>{BRAND.name} Web App</span>
+            <span>{eyebrow}</span>
           </p>
 
           <h2
             id="install-heading"
             className="mt-4 font-display text-[clamp(2.2rem,4.6vw,3.8rem)] font-normal leading-[1.04] tracking-[0.02em] text-[#f3ede2]"
           >
-            TAKE FORM &amp; FIT WITH YOU
+            {heading}
           </h2>
 
           <p className="mx-auto mt-5 max-w-[52ch] text-[15px] leading-relaxed text-[#a69e90]">
-            Discover our latest styles and access FORM &amp; FIT directly from your home screen.
+            {subtitle}
           </p>
 
           <div className="mt-10 flex flex-col items-center justify-center gap-4">
@@ -169,7 +180,7 @@ export function AppInstallSection() {
                 ariaLabel="Install FORM & FIT web application"
               >
                 <Download size={16} strokeWidth={2} aria-hidden="true" />
-                <span>INSTALL APP</span>
+                <span>{ctaLabel}</span>
               </MagneticButton>
             )}
 

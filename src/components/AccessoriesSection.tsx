@@ -1,8 +1,35 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { ACCESSORIES_INSPIRATION } from '../data/brand';
 
 export function AccessoriesSection() {
+  const { getSectionContent } = useHomepageCms();
+  const cms = getSectionContent('accessories');
+  const eyebrow = cms?.eyebrow || 'Style Details';
+  const heading = cms?.heading || 'COMPLETE YOUR STYLE';
+  const subtitle =
+    cms?.subtitle ||
+    'Illustrative sample imagery only — not confirmed store inventory. Availability may vary in store.';
+  const categoriesLine = cms?.body || 'Belts · Perfumes · Wallets · Caps · Sunglasses';
+
+  const items = useMemo(
+    () =>
+      Array.isArray(cms?.items)
+        ? [...cms!.items]
+            .filter((it) => it.isPublished)
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+            .map((it) => ({
+              id: it.id,
+              category: it.category || 'Accessory',
+              title: it.title,
+              note: it.description || '',
+              image: it.imageUrl || '',
+            }))
+        : ACCESSORIES_INSPIRATION,
+    [cms]
+  );
+
   const sectionRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const touchStartX = useRef<number | null>(null);
@@ -31,12 +58,15 @@ export function AccessoriesSection() {
     return () => io.disconnect();
   }, []);
 
-  const stepViewer = useCallback((dir: 1 | -1) => {
-    setViewerIdx((prev) => {
-      if (prev === null) return null;
-      return (prev + dir + ACCESSORIES_INSPIRATION.length) % ACCESSORIES_INSPIRATION.length;
-    });
-  }, []);
+  const stepViewer = useCallback(
+    (dir: 1 | -1) => {
+      setViewerIdx((prev) => {
+        if (prev === null || items.length === 0) return null;
+        return (prev + dir + items.length) % items.length;
+      });
+    },
+    [items.length]
+  );
 
   useEffect(() => {
     if (viewerIdx === null) return;
@@ -50,7 +80,7 @@ export function AccessoriesSection() {
     return () => window.removeEventListener('keydown', onKey);
   }, [viewerIdx, stepViewer]);
 
-  const activeItem = viewerIdx !== null ? ACCESSORIES_INSPIRATION[viewerIdx] : null;
+  const activeItem = viewerIdx !== null ? items[viewerIdx] : null;
 
   return (
     <section
@@ -63,26 +93,21 @@ export function AccessoriesSection() {
         <div className="flex flex-col justify-between gap-6 border-b border-[rgba(243,237,226,0.12)] pb-10 md:flex-row md:items-end">
           <div className="max-w-2xl">
             <p className="m-0 text-[11px] font-medium uppercase tracking-[0.22em] text-[#d8c39a]">
-              Style Details
+              {eyebrow}
             </p>
             <h2
               id="accessories-heading"
               className="mt-3 font-display text-[clamp(2.2rem,4vw,3.4rem)] font-normal leading-[1.05] tracking-[-0.015em] text-[#f3ede2]"
             >
-              COMPLETE YOUR STYLE
+              {heading}
             </h2>
-            <p className="mt-4 text-[14px] leading-relaxed text-[#a69e90]">
-              Illustrative sample imagery only — not confirmed store inventory. Availability may
-              vary in store.
-            </p>
+            <p className="mt-4 text-[14px] leading-relaxed text-[#a69e90]">{subtitle}</p>
           </div>
-          <p className="m-0 text-[12px] tracking-[0.12em] text-[#a69e90]">
-            Belts · Perfumes · Wallets · Caps · Sunglasses
-          </p>
+          <p className="m-0 text-[12px] tracking-[0.12em] text-[#a69e90]">{categoriesLine}</p>
         </div>
 
         <div className="mt-14 grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3">
-          {ACCESSORIES_INSPIRATION.map((item, idx) => (
+          {items.map((item, idx) => (
             <button
               key={item.id}
               type="button"
@@ -93,16 +118,18 @@ export function AccessoriesSection() {
               } ${idx === 4 ? 'sm:col-span-2 lg:col-span-1' : ''}`}
               style={{ transitionDelay: `${idx * 80}ms` }}
             >
-              <div className="relative aspect-[4/3] w-full overflow-hidden border border-[rgba(243,237,226,0.1)] bg-[#141417]">
-                <img
-                  src={item.image}
-                  alt={`Illustrative sample: ${item.title.toLowerCase()}`}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.05]"
-                />
-              </div>
+              {item.image && (
+                <div className="relative aspect-[4/3] w-full overflow-hidden border border-[rgba(243,237,226,0.1)] bg-[#141417]">
+                  <img
+                    src={item.image}
+                    alt={`Illustrative sample: ${item.title.toLowerCase()}`}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover transition-transform duration-700 group-hover:scale-[1.05]"
+                  />
+                </div>
+              )}
               <div className="mt-4 w-full border-b border-[rgba(243,237,226,0.1)] pb-4">
                 <p className="m-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#d8c39a]">
                   {item.category} · Sample Visual
@@ -140,8 +167,7 @@ export function AccessoriesSection() {
         >
           <div className="mb-4 flex w-full max-w-[960px] items-center justify-between gap-4">
             <p className="m-0 text-[12px] uppercase tracking-[0.18em] text-[#d8c39a] tabular-nums">
-              {activeItem.title} · Illustrative Sample Only ({viewerIdx + 1}/
-              {ACCESSORIES_INSPIRATION.length})
+              {activeItem.title} · Illustrative Sample Only ({viewerIdx + 1}/{items.length})
             </p>
             <button
               ref={closeRef}

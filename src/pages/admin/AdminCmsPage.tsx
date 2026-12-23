@@ -23,6 +23,12 @@ import type { NavigationItemRecord } from '../../types/commerce';
 
 const QUICK_CMS_LINKS = [
   {
+    to: '/admin/homepage',
+    title: 'Homepage Manager (All Sections)',
+    desc: 'Edit, upload draft images, reorder, preview, hide, and publish every Homepage section.',
+    icon: Sparkles,
+  },
+  {
     to: '/admin/runway',
     title: 'Runway Models & Looks',
     desc: 'Upload, edit, publish/unpublish runway looks and link Shop items.',

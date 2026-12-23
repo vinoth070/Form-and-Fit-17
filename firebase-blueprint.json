@@ -350,6 +350,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["label", "href", "to", "isRoute", "sortOrder", "isVisible", "updatedAt"]
+    },
+    "HomepageDraft": {
+      "title": "HomepageDraft",
+      "description": "Admin-only draft state for a Homepage CMS section.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 120 },
+        "zone": { "type": "string", "enum": ["chrome", "body"] },
+        "sortOrder": { "type": "number" },
+        "isEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "draft": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "label", "zone", "sortOrder", "isEnabled", "status", "draft", "updatedAt"]
+    },
+    "HomepagePublished": {
+      "title": "HomepagePublished",
+      "description": "Public published snapshot for a Homepage CMS section (contains zero draft data).",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 64 },
+        "label": { "type": "string", "maxLength": 120 },
+        "zone": { "type": "string", "enum": ["chrome", "body"] },
+        "sortOrder": { "type": "number" },
+        "isEnabled": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "content": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "label", "zone", "sortOrder", "isEnabled", "isPublished", "content", "updatedAt"]
     }
   },
   "firestore": {
@@ -424,6 +456,14 @@
     "/navigationItems/{itemId}": {
       "schema": { "$ref": "#/entities/NavigationItem" },
       "description": "Host-managed storefront navigation links."
+    },
+    "/homepageDrafts/{sectionKey}": {
+      "schema": { "$ref": "#/entities/HomepageDraft" },
+      "description": "Admin-only draft state for every Homepage CMS section."
+    },
+    "/homepagePublished/{sectionKey}": {
+      "schema": { "$ref": "#/entities/HomepagePublished" },
+      "description": "Public published snapshot for every Homepage CMS section."
     }
   }
 }

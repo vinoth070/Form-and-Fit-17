@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { BRAND } from '../data/brand';
 
 export function AboutSection() {
+  const { getSectionContent } = useHomepageCms();
+  const cms = getSectionContent('about');
+  const eyebrow = cms?.eyebrow || `${BRAND.descriptor} · Tiruppur`;
+  const heading = cms?.heading || BRAND.tagline;
+  const body =
+    cms?.body ||
+    `${BRAND.name} is a dedicated men's clothing destination on Dharapuram Main Road in Tiruppur, bringing together sharp everyday essentials and occasion-ready silhouettes under one roof. This digital showcase is designed for browsing looks ahead of your in-store visit.`;
+  const emblemUrl = cms?.mediaUrl || BRAND.logoUrl;
+  const servicesLabel = cms?.extra?.servicesLabel || 'Store Services';
+  const services = cms?.extra?.services || BRAND.services;
+  const paymentsLabel = cms?.extra?.paymentsLabel || 'In-Store Payments';
+  const payments = cms?.extra?.payments || BRAND.inStorePayments;
+
   const sectionRef = useRef<HTMLElement | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -41,7 +55,7 @@ export function AboutSection() {
         >
           <div className="aspect-square w-full overflow-hidden rounded-full border border-[rgba(216,195,154,0.28)] bg-black">
             <img
-              src={BRAND.logoUrl}
+              src={emblemUrl}
               alt={`${BRAND.name} emblem`}
               loading="lazy"
               referrerPolicy="no-referrer"
@@ -55,33 +69,30 @@ export function AboutSection() {
           style={{ transitionDelay: '120ms' }}
         >
           <p className="m-0 text-[11px] font-medium uppercase tracking-[0.22em] text-[#d8c39a]">
-            {BRAND.descriptor} · Tiruppur
+            {eyebrow}
           </p>
           <h2
             id="about-heading"
             className="mt-3 font-display text-[clamp(2.2rem,4vw,3.5rem)] font-normal leading-[1.06] tracking-[-0.015em] text-[#f3ede2]"
           >
-            {BRAND.tagline}
+            {heading}
           </h2>
           <p className="mt-6 max-w-[62ch] text-[15px] leading-[1.75] text-[rgba(243,237,226,0.78)]">
-            {BRAND.name} is a dedicated men&apos;s clothing destination on Dharapuram Main Road in
-            Tiruppur, bringing together sharp everyday essentials and occasion-ready silhouettes
-            under one roof. This digital showcase is designed for browsing looks ahead of your
-            in-store visit.
+            {body}
           </p>
 
           <div className="mt-8 grid grid-cols-1 gap-6 border-t border-[rgba(243,237,226,0.12)] pt-7 sm:grid-cols-2">
             <div>
               <p className="m-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#d8c39a]">
-                Store Services
+                {servicesLabel}
               </p>
-              <p className="mt-2 text-[14px] text-[#f3ede2]">{BRAND.services}</p>
+              <p className="mt-2 text-[14px] text-[#f3ede2]">{services}</p>
             </div>
             <div>
               <p className="m-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#d8c39a]">
-                In-Store Payments
+                {paymentsLabel}
               </p>
-              <p className="mt-2 text-[14px] text-[#a69e90]">{BRAND.inStorePayments}</p>
+              <p className="mt-2 text-[14px] text-[#a69e90]">{payments}</p>
             </div>
           </div>
         </div>
@@ -89,3 +100,4 @@ export function AboutSection() {
     </section>
   );
 }
+

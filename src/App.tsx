@@ -23,12 +23,15 @@ import { SizeFitGuideModal, type SizeGuideTab } from './components/SizeFitGuideM
 import { StoreExperienceSection } from './components/StoreExperienceSection';
 import { TypographicStory } from './components/TypographicStory';
 import { VisitSection } from './components/VisitSection';
+import { HomepageCmsProvider, useHomepageCms } from './context/HomepageCmsContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import type { DiscoveryCategory, RunwayPiece } from './data/brand';
 import { fetchActiveAnnouncements } from './lib/firestoreService';
 import { AccountPage } from './pages/AccountPage';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
 import { AdminCmsPage } from './pages/admin/AdminCmsPage';
+import { AdminHomepagePage } from './pages/admin/AdminHomepagePage';
+import { AdminHomepagePreviewPage } from './pages/admin/AdminHomepagePreviewPage';
 import { AdminCustomersPage, AdminInventoryPage } from './pages/admin/AdminInventoryCustomers';
 import { AdminLayout } from './pages/admin/AdminLayout';
 import { AdminAnnouncementsPage, AdminCouponsPage } from './pages/admin/AdminMarketingPages';
@@ -55,7 +58,7 @@ import { PolicyPage } from './pages/PolicyPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { WishlistPage } from './pages/WishlistPage';
-import type { AnnouncementRecord } from './types/commerce';
+import type { AnnouncementRecord, HomepageSectionKey } from './types/commerce';
 
 function ScrollToTopAndHash() {
   const { pathname, hash } = useLocation();
@@ -74,6 +77,7 @@ function ScrollToTopAndHash() {
 
 function AnnouncementBar() {
   const { settings } = useStore();
+  const { isSectionVisible, getSectionContent } = useHomepageCms();
   const [banner, setBanner] = useState<AnnouncementRecord | null>(null);
 
   useEffect(() => {
@@ -103,27 +107,35 @@ function AnnouncementBar() {
     );
   }
 
-  const text = banner
+  if (!isSectionVisible('announcement_bar')) return null;
+
+  const cms = getSectionContent('announcement_bar');
+  const cmsText = cms?.heading?.trim() || '';
+  const allowFallback = !cms || cms.extra?.fallbackFromSettings !== 'false';
+
+  const fallbackText = banner
     ? [banner.title, banner.description].filter(Boolean).join(' — ')
     : settings.announcement;
 
+  const text = cmsText || (allowFallback ? fallbackText : '');
   if (!text) return null;
 
+  const linkUrl = cmsText ? cms?.ctaHref || '' : banner?.linkUrl || '';
   const isSafeRelativeOrHttps =
-    banner?.linkUrl && (banner.linkUrl.startsWith('/') || banner.linkUrl.startsWith('https://'));
+    linkUrl && (linkUrl.startsWith('/') || linkUrl.startsWith('https://'));
 
   return (
     <div
       role="status"
       className="border-b border-[rgba(216,195,154,0.28)] bg-[#141418] px-4 py-2 text-center text-[12px] tracking-[0.04em] text-[#d8c39a]"
     >
-      {isSafeRelativeOrHttps && banner?.linkUrl ? (
-        banner.linkUrl.startsWith('/') ? (
-          <Link to={banner.linkUrl} className="hover:underline">
+      {isSafeRelativeOrHttps && linkUrl ? (
+        linkUrl.startsWith('/') ? (
+          <Link to={linkUrl} className="hover:underline">
             {text}
           </Link>
         ) : (
-          <a href={banner.linkUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">
+          <a href={linkUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">
             {text}
           </a>
         )
@@ -132,6 +144,69 @@ function AnnouncementBar() {
       )}
     </div>
   );
+}
+
+export function HomepageSectionsContent({
+  onSelectPiece,
+  activeCategory,
+  onCategoryChange,
+  onOpenSizeGuide,
+}: {
+  onSelectPiece: (piece: RunwayPiece) => void;
+  activeCategory: DiscoveryCategory;
+  onCategoryChange: (cat: DiscoveryCategory) => void;
+  onOpenSizeGuide: (tab?: SizeGuideTab) => void;
+}) {
+  const { orderedBodyKeys, isSectionVisible } = useHomepageCms();
+
+  const renderSection = (key: HomepageSectionKey) => {
+    if (!isSectionVisible(key)) return null;
+    switch (key) {
+      case 'runway':
+        return (
+          <RunwaySectionHost
+            key={key}
+            onSelectPiece={onSelectPiece}
+            onOpenSizeGuide={() => onOpenSizeGuide('shirts')}
+          />
+        );
+      case 'typographic_story':
+        return <TypographicStory key={key} />;
+      case 'featured_collections':
+        return <FeaturedCollections key={key} onSelectCategory={onCategoryChange} />;
+      case 'fashion_discovery':
+        return (
+          <FashionDiscoverySection
+            key={key}
+            activeCategory={activeCategory}
+            onCategoryChange={onCategoryChange}
+            onOpenSizeGuide={onOpenSizeGuide}
+          />
+        );
+      case 'collection_gallery':
+        return <CollectionGallery key={key} onOpenSizeGuide={onOpenSizeGuide} />;
+      case 'new_arrivals':
+        return <HorizontalArrivals key={key} />;
+      case 'editorial_showcase':
+        return <EditorialShowcaseSection key={key} />;
+      case 'accessories':
+        return <AccessoriesSection key={key} />;
+      case 'about':
+        return <AboutSection key={key} />;
+      case 'store_experience':
+        return <StoreExperienceSection key={key} />;
+      case 'visit':
+        return <VisitSection key={key} />;
+      case 'contact':
+        return <ContactSection key={key} />;
+      case 'app_install':
+        return <AppInstallSection key={key} />;
+      default:
+        return null;
+    }
+  };
+
+  return <>{orderedBodyKeys.map(renderSection)}</>;
 }
 
 function AppShell() {
@@ -184,32 +259,16 @@ function AppShell() {
         <main>
           <ErrorBoundary>
             <Routes>
-              {/* Preserved Original Homepage Showcase + 3D Runway */}
+              {/* Preserved Original Homepage Showcase + 3D Runway (Host CMS Controlled) */}
               <Route
                 path="/"
                 element={
-                  <>
-                    <RunwaySectionHost
-                      onSelectPiece={setSelectedPiece}
-                      onOpenSizeGuide={() => openSizeGuide('shirts')}
-                    />
-                    <TypographicStory />
-                    <FeaturedCollections onSelectCategory={setActiveCategory} />
-                    <FashionDiscoverySection
-                      activeCategory={activeCategory}
-                      onCategoryChange={setActiveCategory}
-                      onOpenSizeGuide={openSizeGuide}
-                    />
-                    <CollectionGallery onOpenSizeGuide={openSizeGuide} />
-                    <HorizontalArrivals />
-                    <EditorialShowcaseSection />
-                    <AccessoriesSection />
-                    <AboutSection />
-                    <StoreExperienceSection />
-                    <VisitSection />
-                    <ContactSection />
-                    <AppInstallSection />
-                  </>
+                  <HomepageSectionsContent
+                    onSelectPiece={setSelectedPiece}
+                    activeCategory={activeCategory}
+                    onCategoryChange={setActiveCategory}
+                    onOpenSizeGuide={openSizeGuide}
+                  />
                 }
               />
 
@@ -355,6 +414,22 @@ function AppShell() {
                 }
               />
               <Route
+                path="/admin/homepage"
+                element={
+                  <AdminLayout>
+                    <AdminHomepagePage />
+                  </AdminLayout>
+                }
+              />
+              <Route
+                path="/admin/homepage/preview"
+                element={
+                  <AdminLayout>
+                    <AdminHomepagePreviewPage />
+                  </AdminLayout>
+                }
+              />
+              <Route
                 path="/admin/cms"
                 element={
                   <AdminLayout>
@@ -442,7 +517,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <StoreProvider>
-        <AppShell />
+        <HomepageCmsProvider>
+          <AppShell />
+        </HomepageCmsProvider>
       </StoreProvider>
     </BrowserRouter>
   );

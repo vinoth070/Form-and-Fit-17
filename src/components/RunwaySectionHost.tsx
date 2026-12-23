@@ -1,6 +1,7 @@
 import { ArrowRight, Eye, Ruler } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useHomepageCms } from '../context/HomepageCmsContext';
 import { useStore } from '../context/StoreContext';
 import { RUNWAY_LOOKS, type RunwayLook, type RunwayPiece } from '../data/brand';
 import { fetchPublishedRunwayModels } from '../lib/firestoreService';
@@ -46,6 +47,15 @@ export function RunwaySectionHost({
   onOpenSizeGuide,
 }: RunwaySectionHostProps) {
   const { products } = useStore();
+  const { getSectionContent } = useHomepageCms();
+  const runwayCms = getSectionContent('runway');
+  const runwayHeading = runwayCms?.heading || 'FORM & FIT — Try the Look.';
+  const runwaySubtitle = runwayCms?.subtitle || 'Discover the FORM & FIT collection.';
+  const runwayCtaLabel = runwayCms?.ctaLabel || 'GO TO SHOP';
+  const runwayCtaHref = runwayCms?.ctaHref || '/collections';
+  const runwayBgImage = runwayCms?.mediaUrl || '';
+  const runwayBgVideo = runwayCms?.videoUrl || '';
+
   const runwayRef = useRef<HTMLElement | null>(null);
   const webglMountRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<RunwayBackdropController | null>(null);
@@ -87,7 +97,9 @@ export function RunwaySectionHost({
     return Array.from({ length: 6 }, (_, slotIdx) => {
       const model = hostModels[slotIdx % hostModels.length];
       const modelNum = String(slotIdx + 1).padStart(2, '0');
-      const items = (model.items || []).slice(0, 6);
+      const items = (model.items || [])
+        .filter((item) => item.isPublished !== false)
+        .slice(0, 6);
       const pieces: EnhancedRunwayPiece[] = items.map((item, pIdx) => {
         const linkedProd =
           (item.productId ? byId.get(item.productId) : undefined) ||
@@ -282,13 +294,31 @@ export function RunwaySectionHost({
           <div className="rw__grid">
             {/* Left stage with Three.js studio backdrop (locked to Obsidian) + protected 6-look 3D ring */}
             <div className="rw__left">
+              {runwayBgVideo ? (
+                <video
+                  src={runwayBgVideo}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+                />
+              ) : runwayBgImage ? (
+                <img
+                  src={runwayBgImage}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+                />
+              ) : null}
               <div ref={webglMountRef} className="rw__webgl-layer" aria-hidden="true" />
               <div className="rw__webgl-vignette" aria-hidden="true" />
 
               <div className="rw__head">
                 <div className="rw__intro">
-                  <h2 className="rw__title">FORM &amp; FIT — Try the Look.</h2>
-                  <p className="rw__sub">Discover the FORM &amp; FIT collection.</p>
+                  <h2 className="rw__title">{runwayHeading}</h2>
+                  <p className="rw__sub">{runwaySubtitle}</p>
                 </div>
 
                 <span className="rw__sr" aria-live="polite" aria-atomic="true" data-rw-live />
@@ -646,13 +676,25 @@ export function RunwaySectionHost({
 
       {/* Go to Shop CTA positioned beneath the Runway without affecting 3D ring physics */}
       <div className="border-y border-[rgba(243,237,226,0.12)] bg-[#0b0b0c] px-6 py-7 text-center">
-        <Link
-          to="/collections"
-          className="btn-champagne inline-flex h-12 items-center gap-2.5 px-9 text-[12px] font-semibold uppercase tracking-[0.18em] no-underline"
-        >
-          <span>GO TO SHOP</span>
-          <ArrowRight size={16} strokeWidth={1.7} />
-        </Link>
+        {runwayCtaHref.startsWith('http://') || runwayCtaHref.startsWith('https://') ? (
+          <a
+            href={runwayCtaHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-champagne inline-flex h-12 items-center gap-2.5 px-9 text-[12px] font-semibold uppercase tracking-[0.18em] no-underline"
+          >
+            <span>{runwayCtaLabel}</span>
+            <ArrowRight size={16} strokeWidth={1.7} />
+          </a>
+        ) : (
+          <Link
+            to={runwayCtaHref}
+            className="btn-champagne inline-flex h-12 items-center gap-2.5 px-9 text-[12px] font-semibold uppercase tracking-[0.18em] no-underline"
+          >
+            <span>{runwayCtaLabel}</span>
+            <ArrowRight size={16} strokeWidth={1.7} />
+          </Link>
+        )}
       </div>
     </section>
   );

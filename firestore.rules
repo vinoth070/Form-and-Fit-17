@@ -752,6 +752,41 @@ service cloud.firestore {
       allow delete: if isValidId(itemId) && isAdminOrOwner();
     }
 
+    // Host CMS: Homepage Section Drafts (STRICTLY Admin/Catalogue Staff ONLY — zero public read)
+    match /homepageDrafts/{sectionKey} {
+      allow get, list: if isValidId(sectionKey) && (canManageCatalogue() || isAdminOrOwner());
+      allow create, update: if isValidId(sectionKey) && (canManageCatalogue() || isAdminOrOwner()) &&
+        incoming().keys().hasAll(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'status', 'draft', 'updatedAt']) &&
+        isStr(incoming().key, 1, 64) &&
+        incoming().key == sectionKey &&
+        isStr(incoming().label, 1, 120) &&
+        incoming().zone in ['chrome', 'body'] &&
+        (incoming().sortOrder is int || incoming().sortOrder is float) &&
+        incoming().isEnabled is bool &&
+        incoming().status in ['draft', 'published'] &&
+        incoming().draft is map &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(sectionKey) && isAdminOrOwner();
+    }
+
+    // Host CMS: Homepage Section Published Snapshots (Public read; zero draft data ever stored here)
+    match /homepagePublished/{sectionKey} {
+      allow get: if isValidId(sectionKey);
+      allow list: if true;
+      allow create, update: if isValidId(sectionKey) && (canManageCatalogue() || isAdminOrOwner()) &&
+        incoming().keys().hasAll(['key', 'label', 'zone', 'sortOrder', 'isEnabled', 'isPublished', 'content', 'updatedAt']) &&
+        isStr(incoming().key, 1, 64) &&
+        incoming().key == sectionKey &&
+        isStr(incoming().label, 1, 120) &&
+        incoming().zone in ['chrome', 'body'] &&
+        (incoming().sortOrder is int || incoming().sortOrder is float) &&
+        incoming().isEnabled is bool &&
+        incoming().isPublished is bool &&
+        incoming().content is map &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(sectionKey) && isAdminOrOwner();
+    }
+
     // Startup connection check path
     match /test/connection {
       allow get: if true;

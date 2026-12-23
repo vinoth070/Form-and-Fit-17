@@ -131,7 +131,7 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  const isPrivateDraft = folder === 'products' && rawVisibility === 'draft';
+  const isPrivateDraft = folder !== 'payment-qr' && rawVisibility === 'draft';
   const targetBucket = isPrivateDraft ? PRIVATE_DRAFT_BUCKET : BUCKET;
 
   const extension = ALLOWED_TYPES[contentType];
