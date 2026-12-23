@@ -8,6 +8,7 @@ import {
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 
 const BUCKET = 'form-fit-media';
+const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB individual file limit
 const ALL_FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other'] as const;
 const ALLOWED_FOLDERS = new Set<string>(ALL_FOLDERS);
@@ -65,14 +66,15 @@ async function getConfiguredQuotaBytes(): Promise<number | null> {
 }
 
 async function computeCurrentBucketBytes(
-  supabaseAdmin: ReturnType<typeof getSupabaseAdminClient>
+  supabaseAdmin: ReturnType<typeof getSupabaseAdminClient>,
+  targetBucket: string
 ): Promise<number> {
   let total = 0;
   for (const folder of ALL_FOLDERS) {
     let offset = 0;
     const pageSize = 100;
     while (offset < 10000) {
-      const { data, error } = await supabaseAdmin.storage.from(BUCKET).list(folder, {
+      const { data, error } = await supabaseAdmin.storage.from(targetBucket).list(folder, {
         limit: pageSize,
         offset,
       });
@@ -86,6 +88,11 @@ async function computeCurrentBucketBytes(
     }
   }
   return total;
+}
+
+function isBucketMissingError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes('bucket not found') || lower.includes('does not exist') || lower.includes('not found');
 }
 
 export default async function handler(req: any, res: any) {
@@ -108,12 +115,20 @@ export default async function handler(req: any, res: any) {
   const folder = typeof body.folder === 'string' ? body.folder.trim() : '';
   const contentType = typeof body.contentType === 'string' ? body.contentType.trim().toLowerCase() : '';
   const rawSize = Number(body.sizeBytes);
+  const rawVisibility = typeof body.visibility === 'string' ? body.visibility.trim().toLowerCase() : 'published';
+
+  if (rawVisibility !== 'draft' && rawVisibility !== 'published') {
+    return res.status(400).json({ error: 'Invalid visibility value. Expected "draft" or "published".' });
+  }
 
   if (!ALLOWED_FOLDERS.has(folder)) {
     return res.status(400).json({
       error: 'Invalid storage folder. Allowed folders: products, payment-qr, banners, categories, other.',
     });
   }
+
+  const isPrivateDraft = folder === 'products' && rawVisibility === 'draft';
+  const targetBucket = isPrivateDraft ? PRIVATE_DRAFT_BUCKET : BUCKET;
 
   const extension = ALLOWED_TYPES[contentType];
   if (!extension) {
@@ -146,10 +161,34 @@ export default async function handler(req: any, res: any) {
   try {
     const supabaseAdmin = getSupabaseAdminClient();
 
+    // If uploading a private draft image, confirm the private bucket exists so drafts are never exposed publicly.
+    if (isPrivateDraft) {
+      const { data: privateBucketInfo, error: privateBucketErr } =
+        await supabaseAdmin.storage.getBucket(PRIVATE_DRAFT_BUCKET);
+      if (privateBucketErr || !privateBucketInfo) {
+        return res.status(503).json({
+          code: 'PRIVATE_BUCKET_MISSING',
+          error:
+            'Private draft bucket "form-fit-private-drafts" is not created yet in Supabase. Run supabase/migrations/005_draft_media_privacy_plan.sql in Supabase SQL Editor to keep draft product images strictly private.',
+        });
+      }
+      if (privateBucketInfo.public === true) {
+        return res.status(503).json({
+          code: 'PRIVATE_BUCKET_PUBLIC',
+          error:
+            'Security check blocked upload: bucket "form-fit-private-drafts" is currently marked public in Supabase. Set it to private (public = false) before uploading draft product images.',
+        });
+      }
+    }
+
     // Enforce configured total storage quota authoritatively on the server when available.
     const configuredQuotaBytes = await getConfiguredQuotaBytes();
     if (configuredQuotaBytes !== null && Number.isFinite(rawSize) && rawSize > 0) {
-      const currentUsed = await computeCurrentBucketBytes(supabaseAdmin);
+      const publicUsed = await computeCurrentBucketBytes(supabaseAdmin, BUCKET);
+      const privateUsed = isPrivateDraft
+        ? await computeCurrentBucketBytes(supabaseAdmin, PRIVATE_DRAFT_BUCKET)
+        : 0;
+      const currentUsed = publicUsed + privateUsed;
       if (currentUsed + rawSize > configuredQuotaBytes) {
         return res.status(409).json({
           error: 'Upload blocked: this image would exceed your configured storage limit. Delete unused files or increase your configured capacity.',
@@ -160,21 +199,32 @@ export default async function handler(req: any, res: any) {
     }
 
     const { data, error } = await supabaseAdmin.storage
-      .from(BUCKET)
+      .from(targetBucket)
       .createSignedUploadUrl(path);
 
     if (error || !data) {
-      console.error('Supabase createSignedUploadUrl failed:', error?.message || 'empty response');
+      const errMsg = error?.message || 'empty response';
+      console.error('Supabase createSignedUploadUrl failed:', errMsg);
+      if (isPrivateDraft && isBucketMissingError(errMsg)) {
+        return res.status(503).json({
+          code: 'PRIVATE_BUCKET_MISSING',
+          error:
+            'Private draft bucket "form-fit-private-drafts" is not available yet in Supabase. Run supabase/migrations/005_draft_media_privacy_plan.sql first.',
+        });
+      }
       return res.status(502).json({
-        error: 'Unable to authorize upload with Supabase Storage. Confirm bucket "form-fit-media" exists and server key is valid.',
+        error: `Unable to authorize upload with Supabase Storage. Confirm bucket "${targetBucket}" exists and server key is valid.`,
       });
     }
 
-    const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(path);
-    const publicUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(BUCKET, path);
+    let publicUrl: string | null = null;
+    if (!isPrivateDraft) {
+      const { data: pubData } = supabaseAdmin.storage.from(targetBucket).getPublicUrl(path);
+      publicUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(targetBucket, path);
+    }
 
     return res.status(200).json({
-      bucket: BUCKET,
+      bucket: targetBucket,
       folder,
       path,
       storagePath: path,
@@ -182,6 +232,7 @@ export default async function handler(req: any, res: any) {
       token: data.token,
       signedUrl: data.signedUrl,
       publicUrl,
+      isPrivate: isPrivateDraft,
       maxBytes: MAX_UPLOAD_BYTES,
     });
   } catch (err) {

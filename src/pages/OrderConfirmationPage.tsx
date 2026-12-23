@@ -17,7 +17,7 @@ import type { OrderRecord } from '../types/commerce';
 
 export function OrderConfirmationPage() {
   const { publicOrderNumber } = useParams<{ publicOrderNumber: string }>();
-  const { user, settings, isAnyStaff, clearLocalCart } = useStore();
+  const { user, settings, isAnyStaff, clearLocalCart, refreshSettings } = useStore();
 
   const [order, setOrder] = useState<OrderRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -27,10 +27,19 @@ export function OrderConfirmationPage() {
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [qrLoadFailed, setQrLoadFailed] = useState(false);
 
   useEffect(() => {
     document.title = `Order ${publicOrderNumber || ''} — FORM & FIT`;
   }, [publicOrderNumber]);
+
+  useEffect(() => {
+    refreshSettings().catch(() => {});
+  }, [refreshSettings]);
+
+  useEffect(() => {
+    setQrLoadFailed(false);
+  }, [settings.qrImageUrl]);
 
   useEffect(() => {
     if (!publicOrderNumber || !user) {
@@ -168,14 +177,20 @@ export function OrderConfirmationPage() {
               {/* UPI QR Block */}
               {hasUpiSetup ? (
                 <div className="mt-6 border-t border-[rgba(243,237,226,0.1)] pt-5">
-                  {settings.qrImageUrl && (
+                  {settings.qrImageUrl && !qrLoadFailed && (
                     <div className="mx-auto max-w-[240px] border border-[rgba(216,195,154,0.35)] bg-white p-3">
                       <img
                         src={settings.qrImageUrl}
                         alt="Official FORM & FIT UPI Payment QR Code"
                         referrerPolicy="no-referrer"
+                        onError={() => setQrLoadFailed(true)}
                         className="h-auto w-full object-contain"
                       />
+                    </div>
+                  )}
+                  {settings.qrImageUrl && qrLoadFailed && (
+                    <div className="border border-amber-400/35 bg-amber-400/10 p-3.5 text-[12px] text-amber-200">
+                      The payment QR image could not be loaded right now. Please pay using the UPI ID below or contact us on WhatsApp.
                     </div>
                   )}
                   {settings.upiId && (

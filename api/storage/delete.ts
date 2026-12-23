@@ -7,6 +7,8 @@ import {
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 
 const BUCKET = 'form-fit-media';
+const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
+const ALLOWED_BUCKETS = new Set([BUCKET, PRIVATE_DRAFT_BUCKET]);
 const SAFE_STORAGE_PATH_RE = /^(products|payment-qr|banners|categories|other)\/[a-zA-Z0-9._-]+$/;
 
 function parseJsonBody(raw: unknown): Record<string, unknown> | null {
@@ -97,21 +99,29 @@ export default async function handler(req: any, res: any) {
   const body = parseJsonBody(req.body);
   const storagePath = normalizeStoragePath(body?.path || req.query?.path);
   const publicUrlInput = typeof body?.publicUrl === 'string' ? body.publicUrl.trim() : '';
+  const targetBucket =
+    typeof body?.bucket === 'string' && body.bucket.trim() ? body.bucket.trim() : BUCKET;
+
+  if (!ALLOWED_BUCKETS.has(targetBucket)) {
+    return res.status(400).json({ error: 'Invalid storage bucket specified.' });
+  }
 
   if (!SAFE_STORAGE_PATH_RE.test(storagePath) || storagePath.includes('..')) {
     return res.status(400).json({
-      error: 'Invalid storage path. Expected "<folder>/<filename>" inside form-fit-media.',
+      error: `Invalid storage path. Expected "<folder>/<filename>" inside ${targetBucket}.`,
     });
   }
 
   try {
     const supabaseAdmin = getSupabaseAdminClient();
-    const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(storagePath);
     const candidateUrls = new Set<string>();
     if (publicUrlInput) candidateUrls.add(publicUrlInput);
-    if (pubData?.publicUrl) candidateUrls.add(pubData.publicUrl);
-    const fallbackUrl = getSupabaseStoragePublicUrl(BUCKET, storagePath);
-    if (fallbackUrl) candidateUrls.add(fallbackUrl);
+    if (targetBucket === BUCKET) {
+      const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(storagePath);
+      if (pubData?.publicUrl) candidateUrls.add(pubData.publicUrl);
+      const fallbackUrl = getSupabaseStoragePublicUrl(BUCKET, storagePath);
+      if (fallbackUrl) candidateUrls.add(fallbackUrl);
+    }
 
     // Server-side reference check ALWAYS runs to prevent deleting actively used storefront assets.
     const activeRefs = await findActiveReferences(storagePath, candidateUrls);
@@ -122,7 +132,7 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const { error } = await supabaseAdmin.storage.from(BUCKET).remove([storagePath]);
+    const { error } = await supabaseAdmin.storage.from(targetBucket).remove([storagePath]);
     if (error) {
       console.error('Supabase storage delete failed:', error.message);
       return res.status(502).json({
@@ -132,7 +142,7 @@ export default async function handler(req: any, res: any) {
 
     return res.status(200).json({
       deleted: true,
-      bucket: BUCKET,
+      bucket: targetBucket,
       path: storagePath,
     });
   } catch (err) {

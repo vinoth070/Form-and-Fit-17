@@ -34,7 +34,9 @@ export function CartPage() {
     (settings.freeShippingAboveInr || 0) > 0 && subtotal >= (settings.freeShippingAboveInr || 0);
   const shippingFee = enriched.length > 0 && !qualifiesFree ? settings.shippingFeeInr || 0 : 0;
   const total = subtotal + shippingFee;
-  const hasUnavailable = enriched.some((i) => !i.product || !i.product.isPublished || i.stock < i.quantity);
+  const hasUnavailable = enriched.some(
+    (i) => !i.product || !i.product.isPublished || i.product.isArchived || i.stock < i.quantity
+  );
 
   return (
     <div className="min-h-[75vh] bg-[#080809] px-6 py-12 sm:px-10 lg:px-14">

@@ -175,9 +175,36 @@ export default async function handler(req: any, res: any) {
         : null;
     const generatedAt = new Date().toISOString();
 
+    let privateDraftBucketAvailable = false;
+    let privateDraftBucketIsPrivate = false;
+    let privateDraftFileCount = 0;
+    let privateDraftUsedBytes = 0;
+    try {
+      const { data: privateInfo, error: privateErr } =
+        await supabaseAdmin.storage.getBucket('form-fit-private-drafts');
+      if (!privateErr && privateInfo) {
+        privateDraftBucketAvailable = true;
+        privateDraftBucketIsPrivate = privateInfo.public === false;
+        const { data: privateItems } = await supabaseAdmin.storage
+          .from('form-fit-private-drafts')
+          .list('products', { limit: 1000 });
+        for (const item of privateItems || []) {
+          if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) continue;
+          privateDraftFileCount += 1;
+          privateDraftUsedBytes += Number((item.metadata as { size?: number } | null)?.size) || 0;
+        }
+      }
+    } catch {
+      // Optional private draft bucket may not exist yet.
+    }
+
     return res.status(200).json({
       bucket: BUCKET,
       bucketPublic,
+      privateDraftBucketAvailable,
+      privateDraftBucketIsPrivate,
+      privateDraftFileCount,
+      privateDraftUsedBytes,
       maxFileSizeBytes: 10 * 1024 * 1024,
       allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
       usedBytes,

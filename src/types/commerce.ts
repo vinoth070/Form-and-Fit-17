@@ -96,6 +96,8 @@ export interface ProductImage {
   sortOrder: number;
   sizeBytes?: number;
   mimeType?: string;
+  bucket?: string;
+  isPrivateDraft?: boolean;
 }
 
 export interface ProductVariant {

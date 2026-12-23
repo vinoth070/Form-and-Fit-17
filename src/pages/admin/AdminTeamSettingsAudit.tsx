@@ -152,6 +152,7 @@ export function AdminSettingsPage() {
   const [form, setForm] = useState(settings);
   const [saving, setSaving] = useState(false);
   const [uploadingQr, setUploadingQr] = useState(false);
+  const [qrUploadPct, setQrUploadPct] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const envConfig = useMemo(() => getPublicAppConfig(), []);
@@ -164,12 +165,15 @@ export function AdminSettingsPage() {
     return <p className="text-[14px] text-rose-200">Only owner/admin accounts can modify store settings.</p>;
   }
 
+  const qrIsUnsaved = (form.qrImageUrl || '').trim() !== (settings.qrImageUrl || '').trim();
+
   const handleQrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setErr(null);
     setMsg(null);
     setUploadingQr(true);
+    setQrUploadPct(0);
     try {
       const assets = await fetchMediaAssetsAdmin();
       const usedBytes = assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
@@ -177,19 +181,22 @@ export function AdminSettingsPage() {
         file,
         folder: 'payment-qr',
         ownerId: 'upi-qr',
+        onProgress: setQrUploadPct,
         quotaBytes: form.storageQuotaBytes,
         usedBytes,
+        visibility: 'published',
       });
       setForm((prev) => ({
         ...prev,
         qrImageUrl: uploaded.url,
         qrStoragePath: uploaded.storagePath,
       }));
-      setMsg('QR image uploaded to form-fit-media/payment-qr. Click Save Settings to publish it.');
+      setMsg('QR image uploaded to form-fit-media/payment-qr. Click "Save Settings" below to publish it live across all customers and devices.');
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'QR upload failed. You may also paste a public HTTPS image URL.');
     } finally {
       setUploadingQr(false);
+      setQrUploadPct(null);
       e.target.value = '';
     }
   };
@@ -224,7 +231,20 @@ export function AdminSettingsPage() {
       >
         {/* Payment QR Settings */}
         <div className="grid grid-cols-1 gap-4 border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-6 sm:grid-cols-2">
-          <h2 className="m-0 font-display text-[22px] text-[#f3ede2] sm:col-span-2">Official UPI QR Payment</h2>
+          <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="m-0 font-display text-[22px] text-[#f3ede2]">Official UPI QR Payment</h2>
+            <span
+              className={`border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${
+                qrIsUnsaved
+                  ? 'border-amber-400/45 bg-amber-400/12 text-amber-200'
+                  : form.qrImageUrl
+                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
+                  : 'border-[rgba(243,237,226,0.2)] text-[#a69e90]'
+              }`}
+            >
+              {qrIsUnsaved ? 'Unsaved Changes — Click Save Settings' : form.qrImageUrl ? 'Live Across All Devices' : 'No QR Set'}
+            </span>
+          </div>
           <div>
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">UPI ID / VPA</label>
             <input value={form.upiId || ''} onChange={(e) => setForm({ ...form, upiId: e.target.value })} placeholder="yourstore@upi" className={inputCls} />
@@ -236,7 +256,7 @@ export function AdminSettingsPage() {
           <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
             <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingQr ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
               <Upload size={14} />
-              <span>{uploadingQr ? 'Uploading QR...' : 'Upload QR Image'}</span>
+              <span>{uploadingQr ? `Uploading QR${qrUploadPct !== null ? ` · ${qrUploadPct}%` : '...'}` : 'Upload QR Image'}</span>
               <input type="file" disabled={uploadingQr} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleQrUpload} className="sr-only" />
             </label>
             <input
@@ -264,7 +284,7 @@ export function AdminSettingsPage() {
           </div>
           {form.qrImageUrl && (
             <div className="sm:col-span-2 max-w-[160px] bg-white p-2">
-              <img src={form.qrImageUrl} alt="Store QR Preview" className="h-auto w-full object-contain" />
+              <img src={form.qrImageUrl} alt="Store QR Preview" referrerPolicy="no-referrer" className="h-auto w-full object-contain" />
             </div>
           )}
           <div className="sm:col-span-2">

@@ -1,12 +1,15 @@
-import { ArrowLeft, Eye, EyeOff, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Lock, Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
 import {
   fetchAllCategoriesAdmin,
   fetchMediaAssetsAdmin,
+  fetchPrivateDraftSignedUrl,
   fetchProductById,
+  promoteProductImageVisibility,
   saveProduct,
+  SUPABASE_PRIVATE_DRAFT_BUCKET,
   toggleProductPublish,
   uploadPublicImage,
 } from '../../lib/firestoreService';
@@ -14,6 +17,7 @@ import { slugify } from '../../lib/format';
 import type { CategoryRecord, ProductImage, ProductType, ProductVariant } from '../../types/commerce';
 
 const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+const SUPABASE_PRODUCT_PATH_RE = /^products\/[a-zA-Z0-9._-]+$/;
 
 export function AdminProductEditorPage() {
   const { id } = useParams<{ id?: string }>();
@@ -53,6 +57,7 @@ export function AdminProductEditorPage() {
     DEFAULT_SIZES.map((s) => ({ size: s, stock: 0, available: false }))
   );
   const [images, setImages] = useState<ProductImage[]>([]);
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [urlInput, setUrlInput] = useState('');
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [uploadLabel, setUploadLabel] = useState<string | null>(null);
@@ -101,8 +106,28 @@ export function AdminProductEditorPage() {
             isArchived: prod.isArchived === true,
           });
           if (prod.variants && prod.variants.length > 0) setVariants(prod.variants);
-          if (prod.images && prod.images.length > 0) setImages(prod.images);
-          else if (prod.primaryImageUrl) {
+          if (prod.images && prod.images.length > 0) {
+            setImages(prod.images);
+            // Fetch short-lived signed preview URLs for any private draft images
+            const privImgs = prod.images.filter(
+              (img) => (img.isPrivateDraft || img.bucket === SUPABASE_PRIVATE_DRAFT_BUCKET) && img.storagePath
+            );
+            if (privImgs.length > 0) {
+              Promise.all(
+                privImgs.map(async (img) => ({
+                  path: img.storagePath,
+                  signed: await fetchPrivateDraftSignedUrl(img.storagePath),
+                }))
+              ).then((results) => {
+                if (!active) return;
+                const map: Record<string, string> = {};
+                for (const r of results) {
+                  if (r.signed) map[r.path] = r.signed;
+                }
+                setPreviewUrls(map);
+              });
+            }
+          } else if (prod.primaryImageUrl) {
             setImages([{ url: prod.primaryImageUrl, storagePath: prod.primaryImageUrl, alt: prod.name, isPrimary: true, sortOrder: 0 }]);
           }
         } else if (cats[0]) {
@@ -131,6 +156,8 @@ export function AdminProductEditorPage() {
     const failures: string[] = [];
 
     try {
+      const targetVisibility: 'draft' | 'published' =
+        isEditing && form.isPublished && !form.isArchived ? 'published' : 'draft';
       for (let i = 0; i < fileList.length; i += 1) {
         const file = fileList[i];
         setUploadLabel(`Uploading ${i + 1}/${fileList.length}`);
@@ -143,15 +170,21 @@ export function AdminProductEditorPage() {
             onProgress: setUploadPct,
             quotaBytes: settings.storageQuotaBytes,
             usedBytes: runningUsedBytes,
+            visibility: targetVisibility,
           });
           runningUsedBytes += uploaded.sizeBytes;
           uploadedCount += 1;
           setUsedBytes(runningUsedBytes);
+          if (uploaded.isPrivateDraft && uploaded.previewUrl) {
+            setPreviewUrls((prev) => ({ ...prev, [uploaded.storagePath]: uploaded.previewUrl! }));
+          }
           setImages((prev) => [
             ...prev,
             {
-              url: uploaded.url,
+              url: uploaded.isPrivateDraft ? '' : uploaded.url,
               storagePath: uploaded.storagePath,
+              bucket: uploaded.bucket,
+              isPrivateDraft: uploaded.isPrivateDraft,
               alt: form.name || file.name,
               isPrimary: prev.length === 0,
               sortOrder: prev.length,
@@ -167,7 +200,9 @@ export function AdminProductEditorPage() {
 
       if (uploadedCount > 0) {
         setNotice(
-          `Uploaded ${uploadedCount} image${uploadedCount === 1 ? '' : 's'} to Supabase Storage (form-fit-media/products). Save the product to link them.`
+          targetVisibility === 'draft'
+            ? `Uploaded ${uploadedCount} private draft image${uploadedCount === 1 ? '' : 's'} (form-fit-private-drafts/products). Save the product to link them. They stay hidden from customers until published.`
+            : `Uploaded ${uploadedCount} public image${uploadedCount === 1 ? '' : 's'} to form-fit-media/products. Save the product to link them.`
         );
       }
       if (failures.length > 0) {
@@ -268,34 +303,118 @@ export function AdminProductEditorPage() {
     setTogglingPublish(true);
     try {
       const cat = categories.find((c) => c.id === form.categoryId);
-      await toggleProductPublish(
-        {
-          id,
-          slug: form.slug || slugify(form.name),
-          name: form.name,
-          categoryId: cat?.id || form.categoryId,
-          categorySlug: cat?.slug || '',
-          categoryName: cat?.name || '',
-          productType: form.productType,
-          priceInr: Number(form.priceInr) || 0,
-          stockQuantity: Number(form.stockQuantity) || 0,
-          stockStatus: 'in_stock',
-          isPublished: form.isPublished,
-          isFeatured: form.isFeatured,
-          isNewArrival: form.isNewArrival,
-          isTrending: form.isTrending,
-          isArchived: form.isArchived,
-          createdBy: '',
-        },
-        nextPublish
+      let nextImages = images;
+      let mediaWarning: string | null = null;
+      const hasSupabaseProductImages = images.some(
+        (img) => img.storagePath && SUPABASE_PRODUCT_PATH_RE.test(img.storagePath)
       );
+
+      if (hasSupabaseProductImages) {
+        const updatedList: ProductImage[] = [];
+        const updatedPreviews: Record<string, string> = { ...previewUrls };
+        for (const img of images) {
+          if (img.storagePath && SUPABASE_PRODUCT_PATH_RE.test(img.storagePath)) {
+            try {
+              const moved = await promoteProductImageVisibility({
+                storagePath: img.storagePath,
+                direction: nextPublish ? 'publish' : 'unpublish',
+              });
+              if (moved.isPrivate && moved.signedUrl) {
+                updatedPreviews[moved.storagePath] = moved.signedUrl;
+              } else if (!moved.isPrivate) {
+                delete updatedPreviews[moved.storagePath];
+              }
+              updatedList.push({
+                ...img,
+                bucket: moved.bucket,
+                isPrivateDraft: moved.isPrivate,
+                url: moved.isPrivate ? '' : moved.publicUrl || img.url,
+              });
+            } catch (moveErr) {
+              updatedList.push(img);
+              mediaWarning =
+                moveErr instanceof Error
+                  ? moveErr.message
+                  : 'Unable to move product images between private and public storage.';
+            }
+          } else {
+            updatedList.push(img);
+          }
+        }
+        nextImages = updatedList;
+        setImages(updatedList);
+        setPreviewUrls(updatedPreviews);
+      }
+
+      if (cat && hasSupabaseProductImages) {
+        const primary = nextImages.find((i) => i.isPrimary) || nextImages[0];
+        await saveProduct(
+          {
+            name: form.name,
+            slug: form.slug || slugify(form.name),
+            shortDescription: form.shortDescription,
+            fullDescription: form.fullDescription,
+            categoryId: cat.id,
+            categorySlug: cat.slug,
+            categoryName: cat.name,
+            productType: form.productType,
+            styleTags: form.tagsText.split(',').map((t) => t.trim()).filter(Boolean),
+            fabric: form.fabric,
+            fit: form.fit,
+            color: form.color,
+            colors: form.colorsText.split(',').map((c) => c.trim()).filter(Boolean),
+            careInstructions: form.careInstructions,
+            priceInr: Number(form.priceInr) || 0,
+            compareAtPriceInr: form.compareAtPriceInr ? Number(form.compareAtPriceInr) : null,
+            sku: form.sku,
+            variants,
+            stockQuantity: Number(form.stockQuantity) || 0,
+            images: nextImages,
+            primaryImageUrl: primary?.isPrivateDraft ? '' : primary?.url || '',
+            isPublished: nextPublish,
+            isFeatured: form.isFeatured,
+            isNewArrival: form.isNewArrival,
+            isTrending: form.isTrending,
+            isArchived: form.isArchived,
+          },
+          { existingId: id, previousSlug }
+        );
+      } else {
+        await toggleProductPublish(
+          {
+            id,
+            slug: form.slug || slugify(form.name),
+            name: form.name,
+            categoryId: cat?.id || form.categoryId,
+            categorySlug: cat?.slug || '',
+            categoryName: cat?.name || '',
+            productType: form.productType,
+            priceInr: Number(form.priceInr) || 0,
+            stockQuantity: Number(form.stockQuantity) || 0,
+            stockStatus: 'in_stock',
+            isPublished: form.isPublished,
+            isFeatured: form.isFeatured,
+            isNewArrival: form.isNewArrival,
+            isTrending: form.isTrending,
+            isArchived: form.isArchived,
+            createdBy: '',
+          },
+          nextPublish
+        );
+      }
       setForm((prev) => ({ ...prev, isPublished: nextPublish }));
       await refreshCatalog();
-      setNotice(
-        nextPublish
-          ? 'Product is now Published and visible on the storefront.'
-          : 'Product moved to Draft and hidden from the storefront.'
-      );
+      if (mediaWarning) {
+        setNotice(
+          `Product is now ${nextPublish ? 'Published' : 'Draft'} in Firestore. Storage privacy note: ${mediaWarning}`
+        );
+      } else {
+        setNotice(
+          nextPublish
+            ? 'Product is now Published and its images are live for customers across all devices.'
+            : 'Product moved to Draft and hidden from customers. Images moved back to private draft storage.'
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update publish status.');
     } finally {
@@ -521,9 +640,21 @@ export function AdminProductEditorPage() {
           </div>
         </div>
 
-        {/* Media Upload & Public Image URLs */}
+        {/* Media Upload & Private/Public Image Delivery */}
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-6">
-          <h2 className="m-0 font-display text-[22px] font-normal text-[#f3ede2]">Product Images (Public Delivery)</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="m-0 font-display text-[22px] font-normal text-[#f3ede2]">
+              Product Images ({isEditing && form.isPublished && !form.isArchived ? 'Public Storefront' : 'Private Draft'})
+            </h2>
+            <span className="inline-flex items-center gap-1.5 border border-[rgba(216,195,154,0.28)] px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] text-[#d8c39a]">
+              <Lock size={11} />
+              <span>
+                {isEditing && form.isPublished && !form.isArchived
+                  ? 'Bucket: form-fit-media (public)'
+                  : 'Bucket: form-fit-private-drafts (admin-only)'}
+              </span>
+            </span>
+          </div>
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadPct !== null ? 'pointer-events-none opacity-60' : 'cursor-pointer'}`}>
               <Upload size={14} />
@@ -555,27 +686,43 @@ export function AdminProductEditorPage() {
           </div>
 
           <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-5">
-            {images.map((img, i) => (
-              <div key={img.url + i} className={`border p-2 ${img.isPrimary ? 'border-[#d8c39a]' : 'border-[rgba(243,237,226,0.14)]'}`}>
-                <img src={img.url} alt={img.alt} referrerPolicy="no-referrer" className="aspect-[4/5] w-full object-cover" />
-                <div className="mt-2 flex items-center justify-between gap-1 text-[10px]">
-                  <button
-                    type="button"
-                    onClick={() => setImages((prev) => prev.map((x, idx) => ({ ...x, isPrimary: idx === i })))}
-                    className={`cursor-pointer border-0 bg-transparent p-0 uppercase ${img.isPrimary ? 'text-[#d8c39a]' : 'text-[#a69e90]'}`}
-                  >
-                    {img.isPrimary ? 'Primary' : 'Set Primary'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
-                    className="cursor-pointer border-0 bg-transparent p-0 text-rose-300"
-                  >
-                    Remove
-                  </button>
+            {images.map((img, i) => {
+              const isPrivate = Boolean(
+                img.isPrivateDraft || img.bucket === SUPABASE_PRIVATE_DRAFT_BUCKET
+              );
+              const displaySrc = isPrivate ? previewUrls[img.storagePath] || '' : img.url;
+              return (
+                <div key={(img.storagePath || img.url) + i} className={`border p-2 ${img.isPrimary ? 'border-[#d8c39a]' : 'border-[rgba(243,237,226,0.14)]'}`}>
+                  {displaySrc ? (
+                    <img src={displaySrc} alt={img.alt} referrerPolicy="no-referrer" className="aspect-[4/5] w-full object-cover" />
+                  ) : (
+                    <div className="flex aspect-[4/5] w-full flex-col items-center justify-center gap-1.5 bg-[#16161b] px-2 text-center text-[10px] text-[#a69e90]">
+                      <Lock size={16} className="text-[#d8c39a]" />
+                      <span>Private draft preview unavailable</span>
+                    </div>
+                  )}
+                  <p className={`m-0 mt-1.5 text-[9.5px] uppercase tracking-[0.1em] ${isPrivate ? 'text-amber-300' : 'text-emerald-300'}`}>
+                    {isPrivate ? 'Private Draft' : 'Public'}
+                  </p>
+                  <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setImages((prev) => prev.map((x, idx) => ({ ...x, isPrimary: idx === i })))}
+                      className={`cursor-pointer border-0 bg-transparent p-0 uppercase ${img.isPrimary ? 'text-[#d8c39a]' : 'text-[#a69e90]'}`}
+                    >
+                      {img.isPrimary ? 'Primary' : 'Set Primary'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
+                      className="cursor-pointer border-0 bg-transparent p-0 text-rose-300"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

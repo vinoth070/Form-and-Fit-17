@@ -19,9 +19,14 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { auth, BOOTSTRAPPED_OWNER_EMAIL, db, googleProvider, testConnection } from '../lib/firebase';
-import { fetchPublicCategories, fetchPublishedProducts, fetchStoreSettings } from '../lib/firestoreService';
+import {
+  fetchPublicCategories,
+  fetchPublishedProducts,
+  fetchStoreSettings,
+  subscribeStoreSettings,
+} from '../lib/firestoreService';
 import { DEFAULT_STORE_SETTINGS } from '../lib/seedData';
 import type {
   CartItemRecord,
@@ -123,6 +128,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setSettings(s);
   }, []);
 
+  const lastCatalogFetchRef = useRef<number>(0);
+
   const refreshCatalog = useCallback(async () => {
     setCatalogLoading(true);
     setCatalogError(null);
@@ -132,6 +139,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         fetchPublishedProducts(),
         fetchStoreSettings(),
       ]);
+      lastCatalogFetchRef.current = Date.now();
       setCategories(cats);
       setProducts(prods);
       setSettings(s);
@@ -145,6 +153,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     testConnection();
     refreshCatalog();
+  }, [refreshCatalog]);
+
+  // Live single-document sync for store settings (payment QR, UPI ID, announcements) across all devices.
+  useEffect(() => {
+    const unsubscribe = subscribeStoreSettings((nextSettings) => {
+      setSettings(nextSettings);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Re-sync published catalogue when an open tab becomes visible again (throttled to >60s).
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastCatalogFetchRef.current > 60_000) {
+        refreshCatalog();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [refreshCatalog]);
 
   // Sync user profile, staff role (incl. pending invitation acceptance), cart & wishlist

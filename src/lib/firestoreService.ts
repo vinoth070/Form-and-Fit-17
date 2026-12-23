@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -115,9 +116,33 @@ export async function fetchStoreSettings(): Promise<StoreSettings> {
   }
 }
 
+export function subscribeStoreSettings(
+  onUpdate: (settings: StoreSettings) => void,
+  onError?: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'settings', 'store'),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(DEFAULT_STORE_SETTINGS);
+        return;
+      }
+      onUpdate({ ...DEFAULT_STORE_SETTINGS, ...(snap.data() as Partial<StoreSettings>) });
+    },
+    (err) => {
+      console.warn('Live store settings listener failed:', err);
+      onError?.(err);
+    }
+  );
+}
+
 export async function saveStoreSettings(settings: Partial<StoreSettings>): Promise<void> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to update store settings.');
+  const rawQrUrl = (settings.qrImageUrl ?? '').trim();
+  if (rawQrUrl && !/^https:\/\//i.test(rawQrUrl)) {
+    throw new Error('Payment QR image URL must start with https:// (or upload a QR image directly).');
+  }
   try {
     const current = await fetchStoreSettings();
     const merged: Record<string, unknown> = {
@@ -125,7 +150,7 @@ export async function saveStoreSettings(settings: Partial<StoreSettings>): Promi
       phoneDisplay: (settings.phoneDisplay ?? current.phoneDisplay ?? '').slice(0, 30),
       upiId: (settings.upiId ?? current.upiId ?? '').slice(0, 120),
       payeeName: (settings.payeeName ?? current.payeeName ?? 'FORM & FIT').slice(0, 120),
-      qrImageUrl: (settings.qrImageUrl ?? current.qrImageUrl ?? '').slice(0, 1000),
+      qrImageUrl: (settings.qrImageUrl ?? current.qrImageUrl ?? '').trim().slice(0, 1000),
       qrStoragePath: (settings.qrStoragePath ?? current.qrStoragePath ?? '').slice(0, 400),
       upiInstructions: (settings.upiInstructions ?? current.upiInstructions ?? '').slice(0, 1000),
       shippingFeeInr: Math.max(0, Number(settings.shippingFeeInr ?? current.shippingFeeInr) || 0),
@@ -361,16 +386,22 @@ export async function saveProduct(
     ? variants.reduce((sum, v) => sum + v.stock, 0)
     : Math.max(0, Math.floor(Number(input.stockQuantity) || 0));
 
-  const images = (input.images || []).slice(0, 12).map((img, i) => ({
-    url: img.url.slice(0, 1000),
-    storagePath: (img.storagePath || img.url).slice(0, 400),
-    alt: (img.alt || input.name).slice(0, 200),
-    isPrimary: Boolean(img.isPrimary),
-    sortOrder: i,
-    sizeBytes: Math.max(0, Number(img.sizeBytes) || 0),
-    mimeType: (img.mimeType || 'image/jpeg').slice(0, 80),
-  }));
+  const images = (input.images || []).slice(0, 12).map((img, i) => {
+    const isPrivate = Boolean(img.isPrivateDraft || img.bucket === SUPABASE_PRIVATE_DRAFT_BUCKET);
+    return {
+      url: isPrivate ? '' : (img.url || '').slice(0, 1000),
+      storagePath: (img.storagePath || img.url || '').slice(0, 400),
+      alt: (img.alt || input.name).slice(0, 200),
+      isPrimary: Boolean(img.isPrimary),
+      sortOrder: i,
+      sizeBytes: Math.max(0, Number(img.sizeBytes) || 0),
+      mimeType: (img.mimeType || 'image/jpeg').slice(0, 80),
+      ...(img.bucket ? { bucket: img.bucket.slice(0, 80) } : {}),
+      ...(isPrivate ? { isPrivateDraft: true } : {}),
+    };
+  });
   const primaryImg = images.find((i) => i.isPrimary) || images[0];
+  const primaryIsPrivate = Boolean(primaryImg?.isPrivateDraft);
 
   const payload = {
     slug: cleanSlug.slice(0, 140),
@@ -397,7 +428,7 @@ export async function saveProduct(
     stockQuantity: computedStock,
     stockStatus: computeStockStatus(computedStock),
     images,
-    primaryImageUrl: (primaryImg?.url || input.primaryImageUrl || '').slice(0, 1000),
+    primaryImageUrl: primaryIsPrivate ? '' : (primaryImg?.url || input.primaryImageUrl || '').slice(0, 1000),
     // Every newly created product strictly starts as Draft; publish explicitly after saving.
     isPublished: options?.existingId ? Boolean(input.isPublished) : false,
     isFeatured: Boolean(input.isFeatured),
@@ -467,6 +498,74 @@ export async function deleteProductDoc(product: ProductRecord): Promise<void> {
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `products/${product.id}`);
+  }
+}
+
+export interface DemoProductMatch {
+  product: ProductRecord;
+  reasons: string[];
+}
+
+/**
+ * Safely identifies likely demo/test/seed products without deleting anything.
+ * Genuinely priced, non-seed products uploaded directly to Supabase remain unmatched.
+ */
+export function identifyDemoProducts(products: ProductRecord[]): DemoProductMatch[] {
+  const matches: DemoProductMatch[] = [];
+  for (const p of products) {
+    const reasons: string[] = [];
+    if (p.isSeedDraft === true) reasons.push('Marked as seed draft');
+    if (p.id.startsWith('seed_look_')) reasons.push('Lookbook seed ID');
+    if (typeof p.sku === 'string' && p.sku.toUpperCase().startsWith('FF-DRAFT-')) {
+      reasons.push('Draft SKU prefix (FF-DRAFT-)');
+    }
+    const imgUrl = p.primaryImageUrl || p.images?.[0]?.url || '';
+    if (imgUrl.startsWith('/assets/aistudio/') || imgUrl.startsWith('/src/assets/')) {
+      reasons.push('Uses local demo lookbook image');
+    }
+    if ((Number(p.priceInr) || 0) <= 0) {
+      reasons.push('Unpriced (₹0)');
+    }
+    if (reasons.length > 0) {
+      matches.push({ product: p, reasons });
+    }
+  }
+  return matches;
+}
+
+/**
+ * Non-destructively moves selected products to Draft (isPublished: false).
+ * Never deletes product documents or stored images.
+ */
+export async function moveProductsToDraftBatch(products: ProductRecord[]): Promise<number> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required.');
+  const toUpdate = products.filter((p) => p.isPublished === true);
+  if (toUpdate.length === 0) return 0;
+
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < toUpdate.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      const chunk = toUpdate.slice(i, i + chunkSize);
+      for (const p of chunk) {
+        batch.update(doc(db, 'products', p.id), {
+          isPublished: false,
+          isSeedDraft: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    await recordAuditLog({
+      action: 'BULK_MOVE_DEMO_TO_DRAFT',
+      entityType: 'product',
+      entityId: `batch_${toUpdate.length}`,
+      summary: `Moved ${toUpdate.length} demo product${toUpdate.length === 1 ? '' : 's'} to Draft without deleting records or images.`,
+    });
+    return toUpdate.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'products/bulk_draft');
   }
 }
 
@@ -542,6 +641,7 @@ export async function seedInitialDraftCatalog(): Promise<{ categoriesAdded: numb
 // Storage Media Upload & Safe Deletion
 // ---------------------------------------------------------------------------
 export const SUPABASE_MEDIA_BUCKET = 'form-fit-media';
+export const SUPABASE_PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
 const MAX_MEDIA_UPLOAD_BYTES = 10 * 1024 * 1024;
 const SUPABASE_FOLDER_SET = new Set<string>(['products', 'payment-qr', 'banners', 'categories', 'other']);
@@ -549,6 +649,10 @@ const SUPABASE_FOLDER_SET = new Set<string>(['products', 'payment-qr', 'banners'
 export interface SupabaseStorageUsageResponse {
   bucket: string;
   bucketPublic?: boolean | null;
+  privateDraftBucketAvailable?: boolean;
+  privateDraftBucketIsPrivate?: boolean;
+  privateDraftFileCount?: number;
+  privateDraftUsedBytes?: number;
   maxFileSizeBytes: number;
   allowedMimeTypes: string[];
   usedBytes: number;
@@ -615,21 +719,108 @@ async function readApiErrorMessage(res: Response, fallback: string): Promise<str
   return fallback;
 }
 
+/**
+ * Calls a protected /api/storage/* route using the current Firebase ID token.
+ * If the token is expired (HTTP 401), automatically force-refreshes once and retries.
+ */
+async function fetchWithFreshFirebaseToken(url: string, init: RequestInit = {}): Promise<Response> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in with an authorized admin account to continue.');
+
+  const execute = async (forceRefresh: boolean) => {
+    const idToken = await user.getIdToken(forceRefresh);
+    const headers = new Headers(init.headers || {});
+    headers.set('Authorization', `Bearer ${idToken}`);
+    return fetch(url, { ...init, headers });
+  };
+
+  let res = await execute(false);
+  if (res.status === 401) {
+    res = await execute(true);
+    if (res.status === 401) {
+      throw new Error('Your sign-in session expired or is no longer valid. Please sign out and sign in again.');
+    }
+  }
+  return res;
+}
+
+export async function fetchPrivateDraftSignedUrl(
+  storagePath: string,
+  bucket: string = SUPABASE_PRIVATE_DRAFT_BUCKET
+): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user || !storagePath || storagePath.startsWith('/')) return null;
+  try {
+    const res = await fetchWithFreshFirebaseToken('/api/storage/signed-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: storagePath, bucket }),
+    });
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return null;
+    const payload = (await res.json()) as { signedUrl?: string };
+    return payload?.signedUrl || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function promoteProductImageVisibility(params: {
+  storagePath: string;
+  direction: 'publish' | 'unpublish';
+}): Promise<{
+  bucket: string;
+  storagePath: string;
+  publicUrl: string | null;
+  signedUrl: string | null;
+  isPrivate: boolean;
+}> {
+  const res = await fetchWithFreshFirebaseToken('/api/storage/promote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      storagePath: params.storagePath,
+      direction: params.direction,
+    }),
+  });
+  if (!res.ok) {
+    const msg = await readApiErrorMessage(
+      res,
+      res.status === 404
+        ? 'Image visibility API route (/api/storage/promote) is unavailable on this preview host. Deploy to Vercel to move product images between private and public buckets.'
+        : `Unable to update image visibility (HTTP ${res.status}).`
+    );
+    throw new Error(msg);
+  }
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new Error('Image visibility API route (/api/storage/promote) returned HTML instead of JSON.');
+  }
+  return (await res.json()) as {
+    bucket: string;
+    storagePath: string;
+    publicUrl: string | null;
+    signedUrl: string | null;
+    isPrivate: boolean;
+  };
+}
+
 export async function deleteStorageObjectByPath(
   storagePath: string,
-  publicUrl?: string
+  publicUrl?: string,
+  bucket: string = SUPABASE_MEDIA_BUCKET
 ): Promise<{ deleted: true; path: string }> {
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required to delete media files.');
-  const idToken = await user.getIdToken();
-  const res = await fetch('/api/storage/delete', {
+  const res = await fetchWithFreshFirebaseToken('/api/storage/delete', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
     },
     body: JSON.stringify({
       path: storagePath,
+      bucket,
       ...(publicUrl ? { publicUrl } : {}),
     }),
   });
@@ -655,9 +846,9 @@ export async function deleteStorageObjectByPath(
   return { deleted: true, path: payload.path || storagePath };
 }
 
-async function requestOrphanSupabaseDelete(storagePath: string): Promise<void> {
+async function requestOrphanSupabaseDelete(storagePath: string, bucket: string): Promise<void> {
   try {
-    await deleteStorageObjectByPath(storagePath);
+    await deleteStorageObjectByPath(storagePath, undefined, bucket);
   } catch {
     // Best-effort orphan cleanup only; primary error is still raised.
   }
@@ -666,12 +857,8 @@ async function requestOrphanSupabaseDelete(storagePath: string): Promise<void> {
 export async function fetchSupabaseStorageUsage(): Promise<SupabaseStorageUsageResponse> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in as store owner/admin to view live storage usage.');
-  const idToken = await user.getIdToken();
-  const res = await fetch('/api/storage/usage', {
+  const res = await fetchWithFreshFirebaseToken('/api/storage/usage', {
     method: 'GET',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-    },
     cache: 'no-store',
   });
   if (!res.ok) {
@@ -699,7 +886,17 @@ export async function uploadPublicImage(params: {
   onProgress?: (pct: number) => void;
   quotaBytes: number;
   usedBytes: number;
-}): Promise<{ url: string; storagePath: string; sizeBytes: number; mimeType: string; assetId: string }> {
+  visibility?: 'draft' | 'published';
+}): Promise<{
+  url: string;
+  previewUrl?: string;
+  storagePath: string;
+  bucket: string;
+  isPrivateDraft: boolean;
+  sizeBytes: number;
+  mimeType: string;
+  assetId: string;
+}> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in before uploading images.');
   if (!ALLOWED_IMAGE_MIME_TYPES.has(params.file.type)) {
@@ -713,6 +910,8 @@ export async function uploadPublicImage(params: {
   }
 
   const canonicalFolder = resolveCanonicalFolder(params.folder);
+  const requestedVisibility: 'draft' | 'published' =
+    canonicalFolder === 'products' && params.visibility === 'draft' ? 'draft' : 'published';
   const compressed = await compressImageFile(params.file);
   if (compressed.blob.size > MAX_MEDIA_UPLOAD_BYTES) {
     throw new Error('Processed image exceeds the 10 MB maximum upload limit.');
@@ -722,22 +921,21 @@ export async function uploadPublicImage(params: {
   }
 
   params.onProgress?.(10);
-  const idToken = await user.getIdToken();
   const safeOwnerId = slugify(params.ownerId) || 'general';
   const safeBaseName = slugify(params.file.name.replace(/\.[^/.]+$/, '')) || 'image';
 
-  // Step 1: Request server-verified signed upload URL (verifies Firebase ID token + owner/admin role)
-  const authRes = await fetch('/api/storage/upload', {
+  // Step 1: Request server-verified signed upload URL (verifies Firebase ID token + auto-refreshes once on 401)
+  const authRes = await fetchWithFreshFirebaseToken('/api/storage/upload', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
     },
     body: JSON.stringify({
       folder: canonicalFolder,
       contentType: compressed.mimeType,
       sizeBytes: compressed.blob.size,
       fileName: safeBaseName,
+      visibility: requestedVisibility,
     }),
   });
 
@@ -765,29 +963,32 @@ export async function uploadPublicImage(params: {
     token: string;
     signedUrl: string;
     publicUrl?: string | null;
+    isPrivate?: boolean;
   };
 
   if (!uploadAuth?.path || !uploadAuth?.token) {
     throw new Error('Server returned an incomplete upload authorization.');
   }
 
+  const targetBucket = uploadAuth.bucket || SUPABASE_MEDIA_BUCKET;
+  const isPrivateDraft = Boolean(uploadAuth.isPrivate || targetBucket === SUPABASE_PRIVATE_DRAFT_BUCKET);
+
   params.onProgress?.(35);
 
-  // Step 2: Upload bytes directly to Supabase Storage bucket form-fit-media
+  // Step 2: Upload bytes directly to Supabase Storage (private bucket for draft products, public bucket for live assets)
   const publicClient = getPublicSupabaseClient();
   if (publicClient) {
     const { error: uploadErr } = await publicClient.storage
-      .from(SUPABASE_MEDIA_BUCKET)
+      .from(targetBucket)
       .uploadToSignedUrl(uploadAuth.path, uploadAuth.token, compressed.blob, {
         contentType: compressed.mimeType,
-        cacheControl: '31536000',
+        cacheControl: isPrivateDraft ? '300' : '31536000',
         upsert: false,
       });
     if (uploadErr) {
       throw new Error(`Supabase upload failed: ${uploadErr.message}`);
     }
   } else if (uploadAuth.signedUrl) {
-    // Public client env missing in browser: still upload strictly using the server-issued single-use signed URL
     const putRes = await fetch(uploadAuth.signedUrl, {
       method: 'PUT',
       headers: {
@@ -805,16 +1006,25 @@ export async function uploadPublicImage(params: {
 
   params.onProgress?.(80);
 
-  const url =
-    getPublicProductImageUrl(uploadAuth.path, SUPABASE_MEDIA_BUCKET) ||
-    uploadAuth.publicUrl ||
-    '';
+  let url = '';
+  let previewUrl: string | undefined;
 
-  if (!url) {
-    await requestOrphanSupabaseDelete(uploadAuth.path);
-    throw new Error(
-      'Image uploaded, but its public URL could not be resolved. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
-    );
+  if (isPrivateDraft) {
+    // Draft product images never store a public URL; fetch a short-lived admin signed URL for preview only.
+    const signedPreview = await fetchPrivateDraftSignedUrl(uploadAuth.path, targetBucket);
+    previewUrl = signedPreview || undefined;
+  } else {
+    url =
+      getPublicProductImageUrl(uploadAuth.path, targetBucket) ||
+      uploadAuth.publicUrl ||
+      '';
+    if (!url) {
+      await requestOrphanSupabaseDelete(uploadAuth.path, targetBucket);
+      throw new Error(
+        'Image uploaded, but its public URL could not be resolved. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+      );
+    }
+    previewUrl = url;
   }
 
   const finalFileName = (uploadAuth.fileName || uploadAuth.path.split('/').pop() || `${safeBaseName}.webp`).slice(0, 200);
@@ -823,7 +1033,7 @@ export async function uploadPublicImage(params: {
   // Step 3: Save metadata record in Firestore (clean up orphan in Supabase on failure)
   try {
     await setDoc(doc(db, 'mediaAssets', assetId), {
-      bucket: SUPABASE_MEDIA_BUCKET,
+      bucket: targetBucket,
       storagePath: uploadAuth.path,
       publicUrl: url,
       ownerType: ownerTypeForFolder(canonicalFolder),
@@ -835,22 +1045,25 @@ export async function uploadPublicImage(params: {
       createdAt: serverTimestamp(),
     });
   } catch (err) {
-    await requestOrphanSupabaseDelete(uploadAuth.path);
+    await requestOrphanSupabaseDelete(uploadAuth.path, targetBucket);
     handleFirestoreError(err, OperationType.CREATE, `mediaAssets/${assetId}`);
   }
 
   await recordAuditLog({
-    action: 'UPLOAD_MEDIA',
+    action: isPrivateDraft ? 'UPLOAD_PRIVATE_DRAFT_MEDIA' : 'UPLOAD_MEDIA',
     entityType: 'mediaAsset',
     entityId: assetId,
-    summary: `Uploaded ${finalFileName} to ${SUPABASE_MEDIA_BUCKET}/${canonicalFolder} (${compressed.blob.size} bytes)`,
+    summary: `Uploaded ${finalFileName} to ${targetBucket}/${canonicalFolder} (${compressed.blob.size} bytes)`,
   });
 
   params.onProgress?.(100);
 
   return {
     url,
+    previewUrl,
     storagePath: uploadAuth.path,
+    bucket: targetBucket,
+    isPrivateDraft,
     sizeBytes: compressed.blob.size,
     mimeType: compressed.mimeType,
     assetId,
@@ -917,14 +1130,19 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
     throw new Error(`This image is currently referenced by: ${activeRefs.join(', ')}. Replace or unlink it first.`);
   }
 
-  // Delete object from Supabase via authorized server API when it belongs to form-fit-media
+  // Delete object from Supabase via authorized server API when it belongs to either media bucket
   const isSupabaseObject =
     asset.bucket === SUPABASE_MEDIA_BUCKET ||
+    asset.bucket === SUPABASE_PRIVATE_DRAFT_BUCKET ||
     SUPABASE_FOLDER_SET.has(asset.storagePath.split('/')[0] || '');
 
   if (!asset.storagePath.startsWith('/')) {
     if (isSupabaseObject) {
-      await deleteStorageObjectByPath(asset.storagePath, asset.publicUrl);
+      const targetBucket =
+        asset.bucket === SUPABASE_PRIVATE_DRAFT_BUCKET
+          ? SUPABASE_PRIVATE_DRAFT_BUCKET
+          : SUPABASE_MEDIA_BUCKET;
+      await deleteStorageObjectByPath(asset.storagePath, asset.publicUrl, targetBucket);
     } else if (FIREBASE_STORAGE_BUCKET && asset.bucket === FIREBASE_STORAGE_BUCKET) {
       // Preserve legacy Firebase Storage deletion for any pre-migration records
       if (!storage) {
