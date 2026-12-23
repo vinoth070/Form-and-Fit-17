@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   getAdminFirestore,
   getSupabaseStoragePublicUrl,
+  isConfigError,
   verifyOwnerOrAdminRequest,
 } from '../../server/firebaseAdmin';
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin';
@@ -16,6 +17,13 @@ const ALLOWED_TYPES: Record<string, string> = {
   'image/png': 'png',
   'image/webp': 'webp',
   'image/avif': 'avif',
+};
+
+const ALLOWED_EXTENSIONS_BY_MIME: Record<string, Set<string>> = {
+  'image/jpeg': new Set(['jpg', 'jpeg']),
+  'image/png': new Set(['png']),
+  'image/webp': new Set(['webp']),
+  'image/avif': new Set(['avif']),
 };
 
 function sanitizeFileStem(raw: unknown): string {
@@ -114,13 +122,21 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  if (body.sizeBytes !== undefined) {
-    if (!Number.isFinite(rawSize) || rawSize <= 0) {
-      return res.status(400).json({ error: 'Invalid image file size.' });
+  if (typeof body.fileName === 'string' && body.fileName.includes('.')) {
+    const rawExt = body.fileName.split('.').pop()?.trim().toLowerCase() || '';
+    const allowedExts = ALLOWED_EXTENSIONS_BY_MIME[contentType];
+    if (rawExt && allowedExts && !allowedExts.has(rawExt)) {
+      return res.status(400).json({
+        error: `File extension ".${rawExt}" does not match image type "${contentType}".`,
+      });
     }
-    if (rawSize > MAX_UPLOAD_BYTES) {
-      return res.status(400).json({ error: 'Image exceeds the 10 MB maximum upload limit.' });
-    }
+  }
+
+  if (!Number.isFinite(rawSize) || rawSize <= 0) {
+    return res.status(400).json({ error: 'Valid positive image file size (sizeBytes) is required.' });
+  }
+  if (rawSize > MAX_UPLOAD_BYTES) {
+    return res.status(400).json({ error: 'Image exceeds the 10 MB maximum upload limit.' });
   }
 
   const stem = sanitizeFileStem(body.fileName);
@@ -161,6 +177,7 @@ export default async function handler(req: any, res: any) {
       bucket: BUCKET,
       folder,
       path,
+      storagePath: path,
       fileName,
       token: data.token,
       signedUrl: data.signedUrl,
@@ -168,6 +185,9 @@ export default async function handler(req: any, res: any) {
       maxBytes: MAX_UPLOAD_BYTES,
     });
   } catch (err) {
+    if (isConfigError(err)) {
+      return res.status(503).json({ error: err.message });
+    }
     const msg = err instanceof Error ? err.message : 'Unable to authorize image upload.';
     const isEnvError = msg.includes('configuration invalid or missing') || msg.includes('missing');
     console.error('Storage upload authorization failed:', msg);

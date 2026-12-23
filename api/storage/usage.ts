@@ -35,12 +35,25 @@ export default async function handler(req: any, res: any) {
 
   try {
     const supabaseAdmin = getSupabaseAdminClient();
-    const byFolder: Record<FolderName, { count: number; imageCount: number; bytes: number }> = {
-      products: { count: 0, imageCount: 0, bytes: 0 },
-      'payment-qr': { count: 0, imageCount: 0, bytes: 0 },
-      banners: { count: 0, imageCount: 0, bytes: 0 },
-      categories: { count: 0, imageCount: 0, bytes: 0 },
-      other: { count: 0, imageCount: 0, bytes: 0 },
+    let bucketPublic: boolean | null = null;
+    try {
+      const { data: bucketInfo } = await supabaseAdmin.storage.getBucket(BUCKET);
+      if (bucketInfo && typeof bucketInfo.public === 'boolean') {
+        bucketPublic = bucketInfo.public;
+      }
+    } catch {
+      // Non-fatal: continue listing objects without assuming bucket visibility.
+    }
+
+    const byFolder: Record<
+      FolderName,
+      { count: number; imageCount: number; bytes: number; lastUpdated: string | null }
+    > = {
+      products: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+      'payment-qr': { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+      banners: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+      categories: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+      other: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
     };
 
     const objects: BucketObjectInfo[] = [];
@@ -48,11 +61,14 @@ export default async function handler(req: any, res: any) {
     let usedBytes = 0;
     let imageCount = 0;
     let truncated = false;
+    let latestTimestampMs = 0;
+    let latestTimestampIso: string | null = null;
 
     for (const folder of FOLDERS) {
       let offset = 0;
       const pageSize = 100;
       const maxPerFolder = 10000;
+      let folderLatestMs = 0;
       while (offset < maxPerFolder) {
         const { data, error } = await supabaseAdmin.storage.from(BUCKET).list(folder, {
           limit: pageSize,
@@ -78,7 +94,34 @@ export default async function handler(req: any, res: any) {
             mimeType.toLowerCase().startsWith('image/') ||
             /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(item.name);
           const storagePath = `${folder}/${item.name}`;
-          const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(storagePath);
+          const updatedAt = item.updated_at || item.created_at || null;
+          const itemMs = updatedAt ? Date.parse(updatedAt) : 0;
+          if (itemMs && !Number.isNaN(itemMs)) {
+            if (itemMs > folderLatestMs) {
+              folderLatestMs = itemMs;
+              byFolder[folder].lastUpdated = updatedAt;
+            }
+            if (itemMs > latestTimestampMs) {
+              latestTimestampMs = itemMs;
+              latestTimestampIso = updatedAt;
+            }
+          }
+
+          let previewUrl: string | null = null;
+          if (bucketPublic === false) {
+            // Private bucket: provide short-lived admin-only signed URL for preview
+            try {
+              const { data: signed } = await supabaseAdmin.storage
+                .from(BUCKET)
+                .createSignedUrl(storagePath, 3600);
+              previewUrl = signed?.signedUrl || null;
+            } catch {
+              previewUrl = null;
+            }
+          } else {
+            const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(storagePath);
+            previewUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(BUCKET, storagePath);
+          }
 
           usedBytes += sizeBytes;
           if (isImage) imageCount += 1;
@@ -92,8 +135,8 @@ export default async function handler(req: any, res: any) {
             sizeBytes,
             mimeType,
             isImage,
-            updatedAt: item.updated_at || item.created_at || null,
-            publicUrl: pubData?.publicUrl || getSupabaseStoragePublicUrl(BUCKET, storagePath),
+            updatedAt,
+            publicUrl: previewUrl,
           });
         }
 
@@ -130,9 +173,11 @@ export default async function handler(req: any, res: any) {
       configuredQuotaBytes !== null
         ? Math.min(999, Number(((usedBytes / configuredQuotaBytes) * 100).toFixed(2)))
         : null;
+    const generatedAt = new Date().toISOString();
 
     return res.status(200).json({
       bucket: BUCKET,
+      bucketPublic,
       maxFileSizeBytes: 10 * 1024 * 1024,
       allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
       usedBytes,
@@ -146,12 +191,14 @@ export default async function handler(req: any, res: any) {
       providerQuotaAvailable: false,
       truncated,
       folderErrors,
+      lastUpdated: latestTimestampIso || generatedAt,
+      generatedAt,
       quotaNote:
         configuredQuotaBytes !== null
           ? quotaSource === 'env'
-            ? 'Used storage reflects live objects in "form-fit-media". Total quota is loaded from SUPABASE_STORAGE_QUOTA_BYTES (verify your plan limit in Supabase).'
-            : 'Used storage reflects live objects in "form-fit-media". Total quota is loaded from your Store Settings (verify your plan limit in Supabase).'
-          : 'Used storage reflects live objects in "form-fit-media". Total storage quota is unavailable via the Supabase Storage API — set SUPABASE_STORAGE_QUOTA_BYTES in Vercel or enter your actual limit in Store Settings.',
+            ? 'Used storage reflects live objects in "form-fit-media". Total capacity is your configured SUPABASE_STORAGE_QUOTA_BYTES value (not auto-fetched from Supabase billing).'
+            : 'Used storage reflects live objects in "form-fit-media". Total capacity is your configured Store Settings quota (not auto-fetched from Supabase billing).'
+          : 'Used storage reflects live objects in "form-fit-media". Supabase Storage API does not expose plan quota — configure SUPABASE_STORAGE_QUOTA_BYTES in Vercel or enter your limit in Store Settings.',
       objects,
     });
   } catch (err) {

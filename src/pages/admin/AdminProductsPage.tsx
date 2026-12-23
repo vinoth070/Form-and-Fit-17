@@ -15,7 +15,7 @@ export function AdminProductsPage() {
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft' | 'archived'>('all');
   const [error, setError] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
@@ -37,21 +37,30 @@ export function AdminProductsPage() {
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
     return products.filter((p) => {
-      if (statusFilter === 'published' && !p.isPublished) return false;
-      if (statusFilter === 'draft' && p.isPublished) return false;
+      if (statusFilter === 'published' && !(p.isPublished && !p.isArchived)) return false;
+      if (statusFilter === 'draft' && !(!p.isPublished && !p.isArchived)) return false;
+      if (statusFilter === 'archived' && !p.isArchived) return false;
       if (!term) return true;
       return `${p.name} ${p.sku || ''} ${p.categoryName} ${p.slug}`.toLowerCase().includes(term);
     });
   }, [products, q, statusFilter]);
 
   const handleToggle = async (p: ProductRecord) => {
+    if (p.isArchived && !p.isPublished) {
+      setError(`Unarchive "${p.name}" from Edit before publishing.`);
+      return;
+    }
     if (!p.isPublished && p.priceInr <= 0) {
       setError(`Set a valid INR price for "${p.name}" before publishing.`);
       return;
     }
     setError(null);
-    await toggleProductPublish(p, !p.isPublished);
-    await Promise.all([load(), refreshCatalog()]);
+    try {
+      await toggleProductPublish(p, !p.isPublished);
+      await Promise.all([load(), refreshCatalog()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update publish status.');
+    }
   };
 
   const handleDelete = async (p: ProductRecord) => {
@@ -106,7 +115,7 @@ export function AdminProductsPage() {
             className="h-10 w-full border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] pl-9 pr-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
           />
         </div>
-        {(['all', 'published', 'draft'] as const).map((s) => (
+        {(['all', 'published', 'draft', 'archived'] as const).map((s) => (
           <button
             key={s}
             type="button"
@@ -166,12 +175,14 @@ export function AdminProductsPage() {
                   <td className="px-4 py-3">
                     <span
                       className={`border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.1em] ${
-                        p.isPublished
+                        p.isArchived
+                          ? 'border-[rgba(243,237,226,0.22)] bg-[#1c1c21] text-[#a69e90]'
+                          : p.isPublished
                           ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
                           : 'border-amber-400/40 bg-amber-400/12 text-amber-200'
                       }`}
                     >
-                      {p.isPublished ? 'Published' : 'Draft'}
+                      {p.isArchived ? 'Archived' : p.isPublished ? 'Published' : 'Draft'}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right">
@@ -186,11 +197,18 @@ export function AdminProductsPage() {
                       {canManageCatalogue && (
                         <button
                           type="button"
+                          disabled={p.isArchived && !p.isPublished}
                           onClick={() => handleToggle(p)}
-                          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center border border-[rgba(243,237,226,0.18)] bg-transparent text-[#f3ede2] hover:border-[#d8c39a]"
-                          title={p.isPublished ? 'Unpublish' : 'Publish'}
+                          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center border border-[rgba(243,237,226,0.18)] bg-transparent text-[#f3ede2] hover:border-[#d8c39a] disabled:cursor-not-allowed disabled:opacity-40"
+                          title={
+                            p.isArchived && !p.isPublished
+                              ? 'Unarchive in Edit before publishing'
+                              : p.isPublished
+                              ? 'Unpublish to Draft'
+                              : 'Publish'
+                          }
                         >
-                          {p.isPublished ? <EyeOff size={13} /> : <Eye size={13} />}
+                          {p.isPublished && !p.isArchived ? <EyeOff size={13} /> : <Eye size={13} />}
                         </button>
                       )}
                       {isAdminOrOwner && (

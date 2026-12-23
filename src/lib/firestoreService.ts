@@ -255,7 +255,9 @@ export async function fetchPublishedProducts(): Promise<ProductRecord[]> {
       limit(120)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) }));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) }))
+      .filter((p) => p.isPublished === true && p.isArchived === false);
   } catch (err) {
     console.warn('Published products load failed:', err);
     return [];
@@ -265,7 +267,16 @@ export async function fetchPublishedProducts(): Promise<ProductRecord[]> {
 export async function fetchAllProductsAdmin(): Promise<ProductRecord[]> {
   try {
     const snap = await getDocs(query(collection(db, 'products'), limit(200)));
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) }));
+    return snap.docs.map((d) => {
+      const data = d.data() as Omit<ProductRecord, 'id'>;
+      return {
+        id: d.id,
+        ...data,
+        // Legacy or unclassified products without explicit booleans safely default to Draft.
+        isPublished: data.isPublished === true,
+        isArchived: data.isArchived === true,
+      };
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'products');
   }
@@ -285,7 +296,17 @@ export async function fetchProductBySlug(slug: string, allowDraft = false): Prom
     const snap = await getDocs(query(collection(db, 'products'), ...constraints));
     if (!snap.empty) {
       const d = snap.docs[0];
-      return { product: { id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) } };
+      const data = d.data() as Omit<ProductRecord, 'id'>;
+      const normalized: ProductRecord = {
+        id: d.id,
+        ...data,
+        isPublished: data.isPublished === true,
+        isArchived: data.isArchived === true,
+      };
+      if (!allowDraft && (!normalized.isPublished || normalized.isArchived)) {
+        return { product: null };
+      }
+      return { product: normalized };
     }
 
     // Check legacy slug redirects
@@ -307,7 +328,13 @@ export async function fetchProductById(id: string): Promise<ProductRecord | null
   try {
     const snap = await getDoc(doc(db, 'products', id));
     if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as Omit<ProductRecord, 'id'>) };
+    const data = snap.data() as Omit<ProductRecord, 'id'>;
+    return {
+      id: snap.id,
+      ...data,
+      isPublished: data.isPublished === true,
+      isArchived: data.isArchived === true,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `products/${id}`);
   }
@@ -371,12 +398,13 @@ export async function saveProduct(
     stockStatus: computeStockStatus(computedStock),
     images,
     primaryImageUrl: (primaryImg?.url || input.primaryImageUrl || '').slice(0, 1000),
-    isPublished: Boolean(input.isPublished),
+    // Every newly created product strictly starts as Draft; publish explicitly after saving.
+    isPublished: options?.existingId ? Boolean(input.isPublished) : false,
     isFeatured: Boolean(input.isFeatured),
     isNewArrival: Boolean(input.isNewArrival),
     isTrending: Boolean(input.isTrending),
     isArchived: Boolean(input.isArchived),
-    isSeedDraft: Boolean(input.isSeedDraft && !input.isPublished),
+    isSeedDraft: options?.existingId ? Boolean(input.isSeedDraft && !input.isPublished) : Boolean(input.isSeedDraft),
     updatedAt: serverTimestamp(),
   };
 
@@ -520,12 +548,16 @@ const SUPABASE_FOLDER_SET = new Set<string>(['products', 'payment-qr', 'banners'
 
 export interface SupabaseStorageUsageResponse {
   bucket: string;
+  bucketPublic?: boolean | null;
   maxFileSizeBytes: number;
   allowedMimeTypes: string[];
   usedBytes: number;
   fileCount: number;
   imageCount: number;
-  byFolder: Record<StorageFolder, { count: number; imageCount: number; bytes: number }>;
+  byFolder: Record<
+    StorageFolder,
+    { count: number; imageCount: number; bytes: number; lastUpdated?: string | null }
+  >;
   configuredQuotaBytes: number | null;
   remainingBytes: number | null;
   usagePercent: number | null;
@@ -533,6 +565,8 @@ export interface SupabaseStorageUsageResponse {
   providerQuotaAvailable: boolean;
   truncated?: boolean;
   folderErrors?: string[];
+  lastUpdated?: string | null;
+  generatedAt?: string;
   quotaNote: string;
   objects: Array<{
     path: string;
@@ -581,16 +615,49 @@ async function readApiErrorMessage(res: Response, fallback: string): Promise<str
   return fallback;
 }
 
-async function requestOrphanSupabaseDelete(storagePath: string, idToken: string): Promise<void> {
+export async function deleteStorageObjectByPath(
+  storagePath: string,
+  publicUrl?: string
+): Promise<{ deleted: true; path: string }> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required to delete media files.');
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/storage/delete', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      path: storagePath,
+      ...(publicUrl ? { publicUrl } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const msg = await readApiErrorMessage(
+      res,
+      res.status === 404
+        ? 'Delete API route (/api/storage/delete) is not available in this preview host. Deploy to Vercel with server env vars to delete Supabase objects securely.'
+        : `Unable to delete image from Supabase Storage (HTTP ${res.status}).`
+    );
+    throw new Error(msg);
+  }
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'Delete API route (/api/storage/delete) returned HTML instead of JSON. This preview host does not run Vercel serverless routes; no file was deleted.'
+    );
+  }
+  const payload = (await res.json().catch(() => null)) as { deleted?: boolean; error?: string; path?: string } | null;
+  if (!payload || payload.deleted !== true) {
+    throw new Error(payload?.error || 'Server did not confirm deletion from Supabase Storage.');
+  }
+  return { deleted: true, path: payload.path || storagePath };
+}
+
+async function requestOrphanSupabaseDelete(storagePath: string): Promise<void> {
   try {
-    await fetch('/api/storage/delete', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ path: storagePath, orphanCleanup: true }),
-    });
+    await deleteStorageObjectByPath(storagePath);
   } catch {
     // Best-effort orphan cleanup only; primary error is still raised.
   }
@@ -744,7 +811,7 @@ export async function uploadPublicImage(params: {
     '';
 
   if (!url) {
-    await requestOrphanSupabaseDelete(uploadAuth.path, idToken);
+    await requestOrphanSupabaseDelete(uploadAuth.path);
     throw new Error(
       'Image uploaded, but its public URL could not be resolved. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
     );
@@ -768,7 +835,7 @@ export async function uploadPublicImage(params: {
       createdAt: serverTimestamp(),
     });
   } catch (err) {
-    await requestOrphanSupabaseDelete(uploadAuth.path, idToken);
+    await requestOrphanSupabaseDelete(uploadAuth.path);
     handleFirestoreError(err, OperationType.CREATE, `mediaAssets/${assetId}`);
   }
 
@@ -815,8 +882,14 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
   for (const d of prodSnap.docs) {
     const p = d.data() as ProductRecord;
     const hit =
-      p.primaryImageUrl === asset.publicUrl ||
-      (p.images || []).some((img) => img.storagePath === asset.storagePath || img.url === asset.publicUrl);
+      (p.primaryImageUrl &&
+        (p.primaryImageUrl === asset.publicUrl || (asset.storagePath && p.primaryImageUrl.includes(asset.storagePath)))) ||
+      (p.images || []).some(
+        (img) =>
+          img.storagePath === asset.storagePath ||
+          img.url === asset.publicUrl ||
+          (asset.storagePath && img.url ? img.url.includes(asset.storagePath) : false)
+      );
     if (hit) activeRefs.push(`Product: ${p.name}`);
   }
   for (const d of catSnap.docs) {
@@ -833,7 +906,10 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
   }
   if (settingsSnap.exists()) {
     const s = settingsSnap.data() as StoreSettings;
-    if (s.qrStoragePath === asset.storagePath || s.qrImageUrl === asset.publicUrl) {
+    if (
+      s.qrStoragePath === asset.storagePath ||
+      (s.qrImageUrl && (s.qrImageUrl === asset.publicUrl || (asset.storagePath && s.qrImageUrl.includes(asset.storagePath))))
+    ) {
       activeRefs.push('Store Payment QR');
     }
   }
@@ -848,27 +924,7 @@ export async function deleteMediaAssetSafely(asset: MediaAssetRecord): Promise<v
 
   if (!asset.storagePath.startsWith('/')) {
     if (isSupabaseObject) {
-      const idToken = await user.getIdToken();
-      const res = await fetch('/api/storage/delete', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          path: asset.storagePath,
-          publicUrl: asset.publicUrl,
-        }),
-      });
-      if (!res.ok) {
-        const msg = await readApiErrorMessage(
-          res,
-          res.status === 404
-            ? 'Delete API route (/api/storage/delete) is not running in this environment. Deploy on Vercel to delete Supabase objects securely.'
-            : `Unable to delete image from Supabase Storage (HTTP ${res.status}).`
-        );
-        throw new Error(msg);
-      }
+      await deleteStorageObjectByPath(asset.storagePath, asset.publicUrl);
     } else if (FIREBASE_STORAGE_BUCKET && asset.bucket === FIREBASE_STORAGE_BUCKET) {
       // Preserve legacy Firebase Storage deletion for any pre-migration records
       if (!storage) {

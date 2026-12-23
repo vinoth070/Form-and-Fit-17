@@ -1,4 +1,4 @@
-import { Megaphone, Plus, Tag, Trash2 } from 'lucide-react';
+import { Megaphone, Plus, Tag, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import {
@@ -6,8 +6,10 @@ import {
   deleteCouponAdmin,
   fetchAllAnnouncementsAdmin,
   fetchAllCouponsAdmin,
+  fetchMediaAssetsAdmin,
   saveAnnouncementAdmin,
   saveCouponAdmin,
+  uploadPublicImage,
 } from '../../lib/firestoreService';
 import { formatInr } from '../../lib/format';
 import type { AnnouncementRecord, CouponRecord } from '../../types/commerce';
@@ -210,12 +212,13 @@ export function AdminCouponsPage() {
 }
 
 export function AdminAnnouncementsPage() {
-  const { canManageCatalogue } = useStore();
+  const { canManageCatalogue, settings } = useStore();
   const [items, setItems] = useState<AnnouncementRecord[]>([]);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [form, setForm] = useState({
     title: '',
     description: '',
+    imageUrl: '',
     linkUrl: '',
     location: 'top_banner' as 'top_banner' | 'storefront',
     priority: '1',
@@ -223,7 +226,9 @@ export function AdminAnnouncementsPage() {
     endDate: '',
     isActive: true,
   });
+  const [uploadingPct, setUploadingPct] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = async () => {
     try {
@@ -240,6 +245,33 @@ export function AdminAnnouncementsPage() {
   if (!canManageCatalogue) {
     return <p className="text-[14px] text-rose-200">Catalogue or Admin permission required to manage announcements.</p>;
   }
+
+  const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    setUploadingPct(0);
+    try {
+      const assets = await fetchMediaAssetsAdmin();
+      const usedBytes = assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
+      const uploaded = await uploadPublicImage({
+        file,
+        folder: 'banners',
+        ownerId: form.title || 'banner',
+        onProgress: setUploadingPct,
+        quotaBytes: settings.storageQuotaBytes,
+        usedBytes,
+      });
+      setForm((prev) => ({ ...prev, imageUrl: uploaded.url }));
+      setNotice('Banner image uploaded to form-fit-media/banners. Click Publish to save.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Banner image upload failed.');
+    } finally {
+      setUploadingPct(null);
+      e.target.value = '';
+    }
+  };
 
   const inputCls =
     'mt-1 h-10 w-full border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]';
@@ -258,10 +290,12 @@ export function AdminAnnouncementsPage() {
         onSubmit={async (e) => {
           e.preventDefault();
           setError(null);
+          setNotice(null);
           try {
             await saveAnnouncementAdmin({
               title: form.title,
               description: form.description,
+              imageUrl: form.imageUrl.trim(),
               linkUrl: form.linkUrl,
               location: form.location,
               priority: Number(form.priority) || 1,
@@ -269,7 +303,8 @@ export function AdminAnnouncementsPage() {
               endDate: form.endDate ? new Date(form.endDate).toISOString() : null,
               isActive: form.isActive,
             });
-            setForm({ title: '', description: '', linkUrl: '', location: 'top_banner', priority: '1', startDate: '', endDate: '', isActive: true });
+            setForm({ title: '', description: '', imageUrl: '', linkUrl: '', location: 'top_banner', priority: '1', startDate: '', endDate: '', isActive: true });
+            setNotice('Announcement saved.');
             await load();
           } catch (err) {
             setError(err instanceof Error ? err.message : 'Unable to save announcement.');
@@ -296,6 +331,22 @@ export function AdminAnnouncementsPage() {
           <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Description / Banner Text *</label>
           <input required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
         </div>
+        <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-3">
+          <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingPct !== null ? 'pointer-events-none opacity-55' : 'cursor-pointer'}`}>
+            <Upload size={14} />
+            <span>{uploadingPct !== null ? `Uploading ${uploadingPct}%` : 'Upload Banner Image'}</span>
+            <input type="file" disabled={uploadingPct !== null} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleBannerUpload} className="sr-only" />
+          </label>
+          <input
+            placeholder="Or paste public https:// banner image URL (optional)"
+            value={form.imageUrl}
+            onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+            className="h-10 flex-1 min-w-[220px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+          />
+          {form.imageUrl && (
+            <img src={form.imageUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-16 border border-[rgba(216,195,154,0.3)] object-cover" />
+          )}
+        </div>
         <div>
           <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Start Date</label>
           <input type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className={inputCls} />
@@ -316,7 +367,8 @@ export function AdminAnnouncementsPage() {
         </div>
       </form>
 
-      {error && <p className="m-0 text-[13px] text-rose-300">{error}</p>}
+      {error && <p className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-[13px] text-rose-200">{error}</p>}
+      {notice && <p className="m-0 border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-[13px] text-emerald-200">{notice}</p>}
 
       <div className="space-y-3">
         {items.length === 0 ? (
@@ -324,13 +376,18 @@ export function AdminAnnouncementsPage() {
         ) : (
           items.map((a) => (
             <div key={a.id} className="flex flex-wrap items-center justify-between gap-4 border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-4">
-              <div>
-                <p className="m-0 font-semibold text-[#f3ede2]">{a.title}</p>
-                <p className="m-0 mt-1 text-[13px] text-[#c7c0b3]">{a.description}</p>
-                <p className="m-0 mt-1 text-[11px] text-[#7f786b]">
-                  {a.location} · Priority {a.priority} · {a.isActive ? 'Active' : 'Paused'}
-                  {a.endDate ? ` · Ends ${new Date(a.endDate).toLocaleDateString('en-IN')}` : ''}
-                </p>
+              <div className="flex items-center gap-3">
+                {a.imageUrl && (
+                  <img src={a.imageUrl} alt="" referrerPolicy="no-referrer" className="h-12 w-20 shrink-0 bg-[#1a1a1f] object-cover" />
+                )}
+                <div>
+                  <p className="m-0 font-semibold text-[#f3ede2]">{a.title}</p>
+                  <p className="m-0 mt-1 text-[13px] text-[#c7c0b3]">{a.description}</p>
+                  <p className="m-0 mt-1 text-[11px] text-[#7f786b]">
+                    {a.location} · Priority {a.priority} · {a.isActive ? 'Active' : 'Paused'}
+                    {a.endDate ? ` · Ends ${new Date(a.endDate).toLocaleDateString('en-IN')}` : ''}
+                  </p>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <button

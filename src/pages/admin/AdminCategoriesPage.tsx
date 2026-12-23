@@ -1,16 +1,18 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import {
   deleteCategory,
   fetchAllCategoriesAdmin,
+  fetchMediaAssetsAdmin,
   saveCategory,
+  uploadPublicImage,
 } from '../../lib/firestoreService';
 import { slugify } from '../../lib/format';
 import type { CategoryRecord } from '../../types/commerce';
 
 export function AdminCategoriesPage() {
-  const { canManageCatalogue, refreshCatalog } = useStore();
+  const { canManageCatalogue, refreshCatalog, settings } = useStore();
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -21,7 +23,9 @@ export function AdminCategoriesPage() {
     sortOrder: '0',
     isActive: true,
   });
+  const [uploadingPct, setUploadingPct] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const load = async () => {
@@ -36,16 +40,44 @@ export function AdminCategoriesPage() {
     load();
   }, []);
 
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    setUploadingPct(0);
+    try {
+      const assets = await fetchMediaAssetsAdmin();
+      const usedBytes = assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
+      const uploaded = await uploadPublicImage({
+        file,
+        folder: 'categories',
+        ownerId: form.slug || form.name || editingId || 'category',
+        onProgress: setUploadingPct,
+        quotaBytes: settings.storageQuotaBytes,
+        usedBytes,
+      });
+      setForm((prev) => ({ ...prev, imageUrl: uploaded.url }));
+      setNotice('Category image uploaded to form-fit-media/categories. Click Add/Update to save.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Category image upload failed.');
+    } finally {
+      setUploadingPct(null);
+      e.target.value = '';
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     try {
       await saveCategory(
         {
           name: form.name,
           slug: form.slug || slugify(form.name),
           description: form.description,
-          imageUrl: form.imageUrl,
+          imageUrl: form.imageUrl.trim(),
           sortOrder: Number(form.sortOrder) || 0,
           isActive: form.isActive,
         },
@@ -53,6 +85,7 @@ export function AdminCategoriesPage() {
       );
       setEditingId(null);
       setForm({ name: '', slug: '', description: '', imageUrl: '', sortOrder: '0', isActive: true });
+      setNotice('Category saved.');
       await Promise.all([load(), refreshCatalog()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Save failed.');
@@ -88,9 +121,25 @@ export function AdminCategoriesPage() {
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Sort Order</label>
             <input type="number" value={form.sortOrder} onChange={(e) => setForm({ ...form, sortOrder: e.target.value })} className={inputCls} />
           </div>
-          <div className="sm:col-span-2">
+          <div className="sm:col-span-2 lg:col-span-3">
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Description</label>
             <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
+          </div>
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+            <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingPct !== null ? 'pointer-events-none opacity-55' : 'cursor-pointer'}`}>
+              <Upload size={14} />
+              <span>{uploadingPct !== null ? `Uploading ${uploadingPct}%` : 'Upload Category Image'}</span>
+              <input type="file" disabled={uploadingPct !== null} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleImageUpload} className="sr-only" />
+            </label>
+            <input
+              placeholder="Or paste public https:// category image URL"
+              value={form.imageUrl}
+              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+              className="h-10 flex-1 min-w-[220px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+            />
+            {form.imageUrl && (
+              <img src={form.imageUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-10 border border-[rgba(216,195,154,0.3)] object-cover" />
+            )}
           </div>
           <div className="flex items-end gap-4 pb-1">
             <label className="inline-flex items-center gap-2 text-[13px] text-[#f3ede2]">
@@ -106,6 +155,7 @@ export function AdminCategoriesPage() {
       )}
 
       {error && <p className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-[13px] text-rose-200">{error}</p>}
+      {notice && <p className="m-0 border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-[13px] text-emerald-200">{notice}</p>}
 
       <div className="overflow-x-auto border border-[rgba(243,237,226,0.12)]">
         <table className="w-full min-w-[600px] border-collapse text-left text-[13px]">
@@ -122,7 +172,14 @@ export function AdminCategoriesPage() {
             {categories.map((c) => (
               <tr key={c.id} className="bg-[#0f0f11]">
                 <td className="px-4 py-3 tabular-nums text-[#a69e90]">{c.sortOrder}</td>
-                <td className="px-4 py-3 font-medium text-[#f3ede2]">{c.name}</td>
+                <td className="px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    {c.imageUrl && (
+                      <img src={c.imageUrl} alt="" referrerPolicy="no-referrer" className="h-8 w-8 shrink-0 bg-[#1a1a1f] object-cover" />
+                    )}
+                    <span className="font-medium text-[#f3ede2]">{c.name}</span>
+                  </div>
+                </td>
                 <td className="px-4 py-3 text-[#a69e90]">{c.slug}</td>
                 <td className="px-4 py-3 text-[11px] uppercase">{c.isActive ? 'Visible' : 'Hidden'}</td>
                 <td className="px-4 py-3 text-right">

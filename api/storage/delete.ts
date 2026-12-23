@@ -45,12 +45,12 @@ async function findActiveReferences(storagePath: string, candidateUrls: Set<stri
       images?: Array<{ url?: string; storagePath?: string }>;
     };
     const matched =
-      (p.primaryImageUrl && candidateUrls.has(p.primaryImageUrl)) ||
+      (p.primaryImageUrl && (candidateUrls.has(p.primaryImageUrl) || p.primaryImageUrl.includes(storagePath))) ||
       (Array.isArray(p.images) &&
         p.images.some(
           (img) =>
             img?.storagePath === storagePath ||
-            (img?.url ? candidateUrls.has(img.url) : false)
+            (img?.url ? candidateUrls.has(img.url) || img.url.includes(storagePath) : false)
         ));
     if (matched) refs.push(`Product: ${p.name || docSnap.id}`);
   }
@@ -73,7 +73,7 @@ async function findActiveReferences(storagePath: string, candidateUrls: Set<stri
     const s = settingsSnap.data() as { qrStoragePath?: string; qrImageUrl?: string };
     if (
       s.qrStoragePath === storagePath ||
-      (s.qrImageUrl && candidateUrls.has(s.qrImageUrl))
+      (s.qrImageUrl && (candidateUrls.has(s.qrImageUrl) || s.qrImageUrl.includes(storagePath)))
     ) {
       refs.push('Store Payment QR');
     }
@@ -97,7 +97,6 @@ export default async function handler(req: any, res: any) {
   const body = parseJsonBody(req.body);
   const storagePath = normalizeStoragePath(body?.path || req.query?.path);
   const publicUrlInput = typeof body?.publicUrl === 'string' ? body.publicUrl.trim() : '';
-  const skipReferenceCheck = Boolean(body?.orphanCleanup === true);
 
   if (!SAFE_STORAGE_PATH_RE.test(storagePath) || storagePath.includes('..')) {
     return res.status(400).json({
@@ -114,15 +113,13 @@ export default async function handler(req: any, res: any) {
     const fallbackUrl = getSupabaseStoragePublicUrl(BUCKET, storagePath);
     if (fallbackUrl) candidateUrls.add(fallbackUrl);
 
-    // Server-side reference check prevents deleting images actively used by storefront records.
-    if (!skipReferenceCheck) {
-      const activeRefs = await findActiveReferences(storagePath, candidateUrls);
-      if (activeRefs.length > 0) {
-        return res.status(409).json({
-          error: `Cannot delete image because it is still used by: ${activeRefs.join(', ')}. Unlink or replace it first.`,
-          references: activeRefs,
-        });
-      }
+    // Server-side reference check ALWAYS runs to prevent deleting actively used storefront assets.
+    const activeRefs = await findActiveReferences(storagePath, candidateUrls);
+    if (activeRefs.length > 0) {
+      return res.status(409).json({
+        error: `Cannot delete image because it is still used by: ${activeRefs.join(', ')}. Unlink or replace it first.`,
+        references: activeRefs,
+      });
     }
 
     const { error } = await supabaseAdmin.storage.from(BUCKET).remove([storagePath]);

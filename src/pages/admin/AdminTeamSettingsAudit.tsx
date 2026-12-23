@@ -242,9 +242,25 @@ export function AdminSettingsPage() {
             <input
               placeholder="Or paste public https:// QR image URL"
               value={form.qrImageUrl || ''}
-              onChange={(e) => setForm({ ...form, qrImageUrl: e.target.value })}
+              onChange={(e) => {
+                const nextUrl = e.target.value;
+                setForm((prev) => ({
+                  ...prev,
+                  qrImageUrl: nextUrl,
+                  qrStoragePath: nextUrl === settings.qrImageUrl ? prev.qrStoragePath : '',
+                }));
+              }}
               className="h-10 flex-1 min-w-[240px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2]"
             />
+            {form.qrImageUrl && (
+              <button
+                type="button"
+                onClick={() => setForm((prev) => ({ ...prev, qrImageUrl: '', qrStoragePath: '' }))}
+                className="cursor-pointer border border-rose-500/40 bg-transparent px-3 h-10 text-[11px] uppercase tracking-[0.1em] text-rose-200 hover:bg-rose-500/10"
+              >
+                Clear QR
+              </button>
+            )}
           </div>
           {form.qrImageUrl && (
             <div className="sm:col-span-2 max-w-[160px] bg-white p-2">

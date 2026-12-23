@@ -1,4 +1,4 @@
-import { ArrowLeft, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
@@ -7,6 +7,7 @@ import {
   fetchMediaAssetsAdmin,
   fetchProductById,
   saveProduct,
+  toggleProductPublish,
   uploadPublicImage,
 } from '../../lib/firestoreService';
 import { slugify } from '../../lib/format';
@@ -54,14 +55,24 @@ export function AdminProductEditorPage() {
   const [images, setImages] = useState<ProductImage[]>([]);
   const [urlInput, setUrlInput] = useState('');
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadLabel, setUploadLabel] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [togglingPublish, setTogglingPublish] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([fetchAllCategoriesAdmin(), fetchMediaAssetsAdmin(), id ? fetchProductById(id) : Promise.resolve(null)])
+    let active = true;
+    setLoading(true);
+    setError(null);
+    Promise.all([
+      fetchAllCategoriesAdmin(),
+      fetchMediaAssetsAdmin(),
+      id ? fetchProductById(id) : Promise.resolve(null),
+    ])
       .then(([cats, assets, prod]) => {
+        if (!active) return;
         setCategories(cats);
         setUsedBytes(assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0));
         if (prod) {
@@ -83,11 +94,11 @@ export function AdminProductEditorPage() {
             compareAtPriceInr: prod.compareAtPriceInr ? String(prod.compareAtPriceInr) : '',
             sku: prod.sku || '',
             stockQuantity: String(prod.stockQuantity || 0),
-            isPublished: prod.isPublished,
-            isFeatured: prod.isFeatured,
-            isNewArrival: prod.isNewArrival,
-            isTrending: prod.isTrending,
-            isArchived: prod.isArchived,
+            isPublished: prod.isPublished === true,
+            isFeatured: Boolean(prod.isFeatured),
+            isNewArrival: Boolean(prod.isNewArrival),
+            isTrending: Boolean(prod.isTrending),
+            isArchived: prod.isArchived === true,
           });
           if (prod.variants && prod.variants.length > 0) setVariants(prod.variants);
           if (prod.images && prod.images.length > 0) setImages(prod.images);
@@ -98,45 +109,73 @@ export function AdminProductEditorPage() {
           setForm((prev) => ({ ...prev, categoryId: cats[0].id }));
         }
       })
-      .finally(() => setLoading(false));
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Unable to load product editor data.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const fileList = Array.from(e.target.files || []);
+    if (fileList.length === 0) return;
     setError(null);
-    setUploadPct(0);
+    setNotice(null);
+    let runningUsedBytes = usedBytes;
+    let uploadedCount = 0;
+    const failures: string[] = [];
+
     try {
-      const uploaded = await uploadPublicImage({
-        file,
-        folder: 'products',
-        ownerId: id || 'new',
-        onProgress: setUploadPct,
-        quotaBytes: settings.storageQuotaBytes,
-        usedBytes,
-      });
-      setUsedBytes((b) => b + uploaded.sizeBytes);
-      setImages((prev) => [
-        ...prev,
-        {
-          url: uploaded.url,
-          storagePath: uploaded.storagePath,
-          alt: form.name || file.name,
-          isPrimary: prev.length === 0,
-          sortOrder: prev.length,
-          sizeBytes: uploaded.sizeBytes,
-          mimeType: uploaded.mimeType,
-        },
-      ]);
-      setNotice('Image uploaded to Supabase Storage (form-fit-media/products).');
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Upload failed. Check your server storage configuration and retry.'
-      );
+      for (let i = 0; i < fileList.length; i += 1) {
+        const file = fileList[i];
+        setUploadLabel(`Uploading ${i + 1}/${fileList.length}`);
+        setUploadPct(0);
+        try {
+          const uploaded = await uploadPublicImage({
+            file,
+            folder: 'products',
+            ownerId: id || 'new',
+            onProgress: setUploadPct,
+            quotaBytes: settings.storageQuotaBytes,
+            usedBytes: runningUsedBytes,
+          });
+          runningUsedBytes += uploaded.sizeBytes;
+          uploadedCount += 1;
+          setUsedBytes(runningUsedBytes);
+          setImages((prev) => [
+            ...prev,
+            {
+              url: uploaded.url,
+              storagePath: uploaded.storagePath,
+              alt: form.name || file.name,
+              isPrimary: prev.length === 0,
+              sortOrder: prev.length,
+              sizeBytes: uploaded.sizeBytes,
+              mimeType: uploaded.mimeType,
+            },
+          ]);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Upload failed.';
+          failures.push(`${file.name}: ${msg}`);
+        }
+      }
+
+      if (uploadedCount > 0) {
+        setNotice(
+          `Uploaded ${uploadedCount} image${uploadedCount === 1 ? '' : 's'} to Supabase Storage (form-fit-media/products). Save the product to link them.`
+        );
+      }
+      if (failures.length > 0) {
+        setError(failures.join(' | '));
+      }
     } finally {
       setUploadPct(null);
+      setUploadLabel(null);
       e.target.value = '';
     }
   };
@@ -162,7 +201,8 @@ export function AdminProductEditorPage() {
     setNotice(null);
     const cat = categories.find((c) => c.id === form.categoryId);
     if (!cat) return setError('Please select a category (create one first if needed).');
-    if (form.isPublished && (Number(form.priceInr) || 0) <= 0) {
+    const effectivePublished = isEditing ? form.isPublished : false;
+    if (effectivePublished && (Number(form.priceInr) || 0) <= 0) {
       return setError('Please enter a valid price in INR before publishing this product.');
     }
     setSaving(true);
@@ -190,7 +230,7 @@ export function AdminProductEditorPage() {
           stockQuantity: Number(form.stockQuantity) || 0,
           images,
           primaryImageUrl: images.find((i) => i.isPrimary)?.url || images[0]?.url || '',
-          isPublished: form.isPublished,
+          isPublished: effectivePublished,
           isFeatured: form.isFeatured,
           isNewArrival: form.isNewArrival,
           isTrending: form.isTrending,
@@ -199,12 +239,67 @@ export function AdminProductEditorPage() {
         { existingId: id, previousSlug }
       );
       await refreshCatalog();
-      setNotice('Product saved to database.');
+      setNotice(
+        isEditing
+          ? 'Product changes saved to database.'
+          : 'Product created as Draft. Review details and click Publish when ready.'
+      );
       if (!isEditing) navigate(`/admin/products/${savedId}/edit`, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save product.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTogglePublish = async () => {
+    if (!id) return;
+    const nextPublish = !form.isPublished;
+    if (nextPublish && form.isArchived) {
+      setError('Unarchive this product before publishing it to the storefront.');
+      return;
+    }
+    if (nextPublish && (Number(form.priceInr) || 0) <= 0) {
+      setError('Please enter a valid price in INR and save before publishing.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setTogglingPublish(true);
+    try {
+      const cat = categories.find((c) => c.id === form.categoryId);
+      await toggleProductPublish(
+        {
+          id,
+          slug: form.slug || slugify(form.name),
+          name: form.name,
+          categoryId: cat?.id || form.categoryId,
+          categorySlug: cat?.slug || '',
+          categoryName: cat?.name || '',
+          productType: form.productType,
+          priceInr: Number(form.priceInr) || 0,
+          stockQuantity: Number(form.stockQuantity) || 0,
+          stockStatus: 'in_stock',
+          isPublished: form.isPublished,
+          isFeatured: form.isFeatured,
+          isNewArrival: form.isNewArrival,
+          isTrending: form.isTrending,
+          isArchived: form.isArchived,
+          createdBy: '',
+        },
+        nextPublish
+      );
+      setForm((prev) => ({ ...prev, isPublished: nextPublish }));
+      await refreshCatalog();
+      setNotice(
+        nextPublish
+          ? 'Product is now Published and visible on the storefront.'
+          : 'Product moved to Draft and hidden from the storefront.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update publish status.');
+    } finally {
+      setTogglingPublish(false);
     }
   };
 
@@ -225,15 +320,38 @@ export function AdminProductEditorPage() {
             {isEditing ? 'Edit Product' : 'New Product'}
           </h1>
         </div>
-        {isEditing && form.slug && (
-          <Link
-            to={`/products/${form.slug}`}
-            target="_blank"
-            className="btn-outline-luxury inline-flex h-10 items-center px-4 text-[11px] uppercase tracking-[0.12em]"
-          >
-            Preview Link
-          </Link>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isEditing && (
+            <button
+              type="button"
+              disabled={togglingPublish}
+              onClick={handleTogglePublish}
+              className={`inline-flex h-10 cursor-pointer items-center gap-1.5 border px-4 text-[11px] font-semibold uppercase tracking-[0.12em] disabled:opacity-50 ${
+                form.isPublished && !form.isArchived
+                  ? 'border-amber-400/50 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20'
+                  : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+              }`}
+            >
+              {form.isPublished && !form.isArchived ? <EyeOff size={13} /> : <Eye size={13} />}
+              <span>
+                {togglingPublish
+                  ? 'Updating...'
+                  : form.isPublished && !form.isArchived
+                  ? 'Unpublish to Draft'
+                  : 'Publish Product'}
+              </span>
+            </button>
+          )}
+          {isEditing && form.slug && (
+            <Link
+              to={`/products/${form.slug}`}
+              target="_blank"
+              className="btn-outline-luxury inline-flex h-10 items-center px-4 text-[11px] uppercase tracking-[0.12em]"
+            >
+              Preview Link
+            </Link>
+          )}
+        </div>
       </div>
 
       <form onSubmit={handleSave} className="space-y-8">
@@ -407,10 +525,17 @@ export function AdminProductEditorPage() {
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-6">
           <h2 className="m-0 font-display text-[22px] font-normal text-[#f3ede2]">Product Images (Public Delivery)</h2>
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <label className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em]">
+            <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadPct !== null ? 'pointer-events-none opacity-60' : 'cursor-pointer'}`}>
               <Upload size={14} />
-              <span>{uploadPct !== null ? `Uploading ${uploadPct}%` : 'Upload Image File'}</span>
-              <input type="file" accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleFileUpload} className="sr-only" />
+              <span>{uploadPct !== null ? `${uploadLabel || 'Uploading'} · ${uploadPct}%` : 'Upload Image(s)'}</span>
+              <input
+                type="file"
+                multiple
+                disabled={uploadPct !== null}
+                accept="image/jpeg,image/png,image/webp,image/avif"
+                onChange={handleFileUpload}
+                className="sr-only"
+              />
             </label>
             <div className="flex flex-1 min-w-[260px] gap-2">
               <input
@@ -455,24 +580,39 @@ export function AdminProductEditorPage() {
         </div>
 
         {/* Visibility Flags */}
-        <div className="flex flex-wrap gap-6 border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-6 text-[13px] text-[#f3ede2]">
-          {[
-            { key: 'isPublished', label: 'Published (visible to all visitors)' },
-            { key: 'isFeatured', label: 'Featured' },
-            { key: 'isNewArrival', label: 'New Arrival' },
-            { key: 'isTrending', label: 'Trending' },
-            { key: 'isArchived', label: 'Archived' },
-          ].map(({ key, label }) => (
-            <label key={key} className="inline-flex cursor-pointer items-center gap-2">
-              <input
-                type="checkbox"
-                checked={Boolean(form[key as keyof typeof form])}
-                onChange={(e) => setForm({ ...form, [key]: e.target.checked })}
-                className="h-4 w-4 accent-[#d8c39a]"
-              />
-              <span>{label}</span>
-            </label>
-          ))}
+        <div className="space-y-4 border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-6 text-[13px] text-[#f3ede2]">
+          {!isEditing && (
+            <p className="m-0 border border-amber-400/35 bg-amber-400/10 px-3.5 py-2 text-[12px] text-amber-200">
+              New products always start as <strong>Draft</strong> (hidden from customers). Save first, verify pricing &amp; images, then click <strong>Publish Product</strong>.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-6">
+            {[
+              { key: 'isPublished', label: 'Published (visible to all visitors)', disabled: !isEditing || form.isArchived },
+              { key: 'isFeatured', label: 'Featured', disabled: false },
+              { key: 'isNewArrival', label: 'New Arrival', disabled: false },
+              { key: 'isTrending', label: 'Trending', disabled: false },
+              { key: 'isArchived', label: 'Archived (hidden from storefront)', disabled: false },
+            ].map(({ key, label, disabled }) => (
+              <label key={key} className={`inline-flex items-center gap-2 ${disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'}`}>
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={Boolean(form[key as keyof typeof form])}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setForm((prev) => ({
+                      ...prev,
+                      [key]: checked,
+                      ...(key === 'isArchived' && checked ? { isPublished: false } : {}),
+                    }));
+                  }}
+                  className="h-4 w-4 accent-[#d8c39a]"
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
         </div>
 
         {error && <p role="alert" className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">{error}</p>}
@@ -483,7 +623,7 @@ export function AdminProductEditorPage() {
           disabled={saving}
           className="btn-champagne inline-flex h-12 cursor-pointer items-center px-8 text-[12px] font-semibold uppercase tracking-[0.14em] disabled:opacity-50"
         >
-          {saving ? 'Saving Product...' : isEditing ? 'Save Changes' : 'Create Product'}
+          {saving ? 'Saving Product...' : isEditing ? 'Save Changes' : 'Create Draft Product'}
         </button>
       </form>
     </div>
