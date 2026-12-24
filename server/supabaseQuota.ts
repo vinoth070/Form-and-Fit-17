@@ -59,7 +59,7 @@ export async function fetchActualSupabasePlanQuota(): Promise<SupabasePlanQuotaR
       providerQuotaIsIncludedLimit: false,
       providerQuotaSource: 'unavailable',
       providerQuotaNote:
-        'Actual Supabase Storage Limit: Not Available. Standard Storage keys cannot read organization billing plans. Add a server-only SUPABASE_MANAGEMENT_ACCESS_TOKEN (with projects:read & organizations:read) to enable automatic plan lookup, or check Supabase Dashboard → Organization Billing.',
+        'Provider quota unavailable. Actual bucket usage, uploads, signed URLs, and deletes work with SUPABASE_URL and SUPABASE_SECRET_KEY alone. SUPABASE_MANAGEMENT_ACCESS_TOKEN is strictly optional and only needed for automatic organization billing-plan lookup.',
     };
   }
 

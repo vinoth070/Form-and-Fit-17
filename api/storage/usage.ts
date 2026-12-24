@@ -147,6 +147,65 @@ async function scanBucketObjects(
     }
   }
 
+  // Also check bucket root for any legacy files not placed inside a standard folder.
+  try {
+    const { data: rootData, error: rootErr } = await supabaseAdmin.storage.from(bucketName).list('', {
+      limit: 100,
+      offset: 0,
+    });
+    if (!rootErr && Array.isArray(rootData)) {
+      for (const item of rootData) {
+        if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) {
+          continue;
+        }
+        const sizeBytes = Number((item.metadata as { size?: number } | null)?.size) || 0;
+        const mimeType = String(
+          (item.metadata as { mimetype?: string } | null)?.mimetype || 'application/octet-stream'
+        );
+        const isImage =
+          mimeType.toLowerCase().startsWith('image/') ||
+          /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(item.name);
+        const storagePath = item.name;
+        const updatedAt = item.updated_at || item.created_at || null;
+        const itemMs = updatedAt ? Date.parse(updatedAt) : 0;
+        if (itemMs && !Number.isNaN(itemMs)) {
+          if (itemMs > latestMs) {
+            latestMs = itemMs;
+            latestIso = updatedAt;
+          }
+          const curFolderMs = byFolder.other.lastUpdated ? Date.parse(byFolder.other.lastUpdated) : 0;
+          if (!curFolderMs || itemMs > curFolderMs) {
+            byFolder.other.lastUpdated = updatedAt;
+          }
+        }
+        let previewUrl: string | null = null;
+        if (!isPrivate) {
+          const { data: pubData } = supabaseAdmin.storage.from(bucketName).getPublicUrl(storagePath);
+          previewUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(bucketName, storagePath);
+        }
+        usedBytes += sizeBytes;
+        if (isImage) imageCount += 1;
+        byFolder.other.count += 1;
+        if (isImage) byFolder.other.imageCount += 1;
+        byFolder.other.bytes += sizeBytes;
+        objects.push({
+          bucket: bucketName,
+          isPrivate,
+          path: storagePath,
+          folder: 'other',
+          name: item.name,
+          sizeBytes,
+          mimeType,
+          isImage,
+          updatedAt,
+          publicUrl: previewUrl,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal; standard folders are already scanned.
+  }
+
   return {
     byFolder,
     objects,

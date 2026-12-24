@@ -903,18 +903,53 @@ export function AdminStoragePage() {
         </div>
       )}
 
-      {/* Preview Backend Notice */}
-      {usageError && (
-        <div role="status" className="flex items-start gap-2.5 border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-[12.5px] text-amber-200">
-          <ShieldAlert size={16} className="mt-0.5 shrink-0" />
-          <div>
-            <strong>Live Storage API Unavailable:</strong> {usageError}{' '}
-            <span className="text-amber-100/80">
-              Showing Firestore media registry fallback only — deploy to Vercel with server env vars for live Supabase bucket totals, uploads, and deletion.
-            </span>
+      {/* Live Storage API Diagnostic Notice (connectivity vs env vs auth — separate from provider quota) */}
+      {usageError && (() => {
+        const lower = usageError.toLowerCase();
+        const isPreviewHost =
+          lower.includes('returned html instead of json') ||
+          lower.includes('is not available in this preview host') ||
+          lower.includes('http 404');
+        const isMissingServerEnv =
+          lower.includes('invalid or missing') ||
+          lower.includes('config_missing') ||
+          lower.includes('configuration is missing');
+        const isAuthError =
+          lower.includes('http 401') ||
+          lower.includes('http 403') ||
+          lower.includes('authentication required') ||
+          lower.includes('revocation') ||
+          lower.includes('admin role') ||
+          lower.includes('insufficient-permission');
+
+        const title = isPreviewHost
+          ? 'Live Storage API Not Running on This Host:'
+          : isMissingServerEnv
+          ? 'Server Storage Configuration Missing:'
+          : isAuthError
+          ? 'Storage API Authorization Issue:'
+          : 'Live Storage API Error:';
+
+        const detail = isPreviewHost
+          ? 'This Vite preview host does not run Vercel serverless functions (/api/storage/*). Actual Supabase bucket usage is measured on Vercel using SUPABASE_URL and SUPABASE_SECRET_KEY. SUPABASE_MANAGEMENT_ACCESS_TOKEN is optional and is NOT why this message appeared.'
+          : isMissingServerEnv
+          ? 'Verify server-only SUPABASE_URL, SUPABASE_SECRET_KEY, and Firebase Admin variables in Vercel. SUPABASE_MANAGEMENT_ACCESS_TOKEN is optional and only used for organization billing-plan lookup.'
+          : isAuthError
+          ? 'Confirm you are signed in with a verified owner/admin account and that the server service account has roles/firebaseauth.viewer if token revocation checks are enabled.'
+          : 'Unable to reach Supabase Storage through /api/storage/usage right now. Showing Firestore media registry fallback until connectivity is restored.';
+
+        return (
+          <div role="status" className="flex items-start gap-2.5 border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-[12.5px] text-amber-200">
+            <ShieldAlert size={16} className="mt-0.5 shrink-0" />
+            <div className="space-y-1">
+              <p className="m-0">
+                <strong>{title}</strong> {usageError}
+              </p>
+              <p className="m-0 text-amber-100/80">{detail}</p>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Primary Storage Box Summary */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
@@ -936,7 +971,7 @@ export function AdminStoragePage() {
               >
                 {stats.providerQuotaAvailable
                   ? `Supabase Plan: ${liveUsage?.providerPlan || 'Active'}${liveUsage?.providerQuotaIsIncludedLimit ? ' (Included)' : ''}`
-                  : 'Actual Supabase Plan Limit: Not Available'}
+                  : 'Provider quota unavailable'}
               </span>
             </div>
           </div>
@@ -1007,11 +1042,11 @@ export function AdminStoragePage() {
             </div>
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7f786b]">
               <span>
-                Actual Supabase Plan Limit:{' '}
+                Provider Quota:{' '}
                 <strong className={stats.providerQuotaBytes !== null ? 'text-emerald-300' : 'text-amber-200'}>
                   {stats.providerQuotaBytes !== null
                     ? `${formatBytes(stats.providerQuotaBytes)} (${liveUsage?.providerPlan || 'Active'})`
-                    : 'Not Available (billing API not exposed to Storage keys)'}
+                    : 'Provider quota unavailable'}
                 </strong>
               </span>
               <span className="shrink-0 text-[#a69e90]">
@@ -1130,7 +1165,7 @@ export function AdminStoragePage() {
             </p>
           ) : (
             <p className="m-0 mt-1 text-[11px] text-[#a69e90] tabular-nums">
-              Actual remaining: Not Available
+              Provider quota unavailable · App cap left: {formatBytes(stats.appCapRemainingBytes)}
               {stats.manualRemainingBytes !== null
                 ? ` · Manual quota left: ${formatBytes(stats.manualRemainingBytes)}`
                 : ''}
@@ -1145,7 +1180,7 @@ export function AdminStoragePage() {
                 className="h-9 w-full border border-[rgba(243,237,226,0.18)] bg-[#141418] px-2.5 text-[12px] text-[#f3ede2]"
                 aria-label="Target storage folder"
               >
-                {STORAGE_FOLDERS.map((folder) => (
+                {STORAGE_FOLDERS.filter((folder) => folder.key !== 'trash').map((folder) => (
                   <option key={folder.key} value={folder.key}>
                     {folder.label} ({folder.key}/)
                   </option>
