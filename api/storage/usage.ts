@@ -6,10 +6,11 @@ import {
 } from '../../server/firebaseAdmin.js';
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 import { fetchActualSupabasePlanQuota } from '../../server/supabaseQuota.js';
+import { MAX_APP_STORAGE_BYTES, MAX_APP_STORAGE_LABEL } from '../../server/storageLimits.js';
 
 const PUBLIC_BUCKET = 'form-fit-media';
 const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
-const FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other'] as const;
+const FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other', 'trash'] as const;
 type FolderName = (typeof FOLDERS)[number];
 
 interface FolderStats {
@@ -39,6 +40,7 @@ function emptyFolderMap(): Record<FolderName, FolderStats> {
     banners: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
     categories: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
     other: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+    trash: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
   };
 }
 
@@ -111,17 +113,10 @@ async function scanBucketObjects(
           }
         }
 
+        // Avoid N+1 sequential createSignedUrl calls for private drafts during usage scans.
+        // Private draft previews are requested on demand via /api/storage/signed-url.
         let previewUrl: string | null = null;
-        if (isPrivate) {
-          try {
-            const { data: signed } = await supabaseAdmin.storage
-              .from(bucketName)
-              .createSignedUrl(storagePath, 3600);
-            previewUrl = signed?.signedUrl || null;
-          } catch {
-            previewUrl = null;
-          }
-        } else {
+        if (!isPrivate) {
           const { data: pubData } = supabaseAdmin.storage.from(bucketName).getPublicUrl(storagePath);
           previewUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(bucketName, storagePath);
         }
@@ -312,14 +307,25 @@ export default async function handler(req: any, res: any) {
       combinedFileCount,
       combinedImageCount,
 
+      maxAppStorageBytes: MAX_APP_STORAGE_BYTES,
+      maxAppStorageLabel: MAX_APP_STORAGE_LABEL,
+      maxAppStorageRemainingBytes: Math.max(0, MAX_APP_STORAGE_BYTES - combinedUsedBytes),
+      maxAppStorageUsagePercent: Math.min(
+        999,
+        Number(((combinedUsedBytes / MAX_APP_STORAGE_BYTES) * 100).toFixed(2))
+      ),
+
       maxFileSizeBytes: 10 * 1024 * 1024,
       allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
 
       configuredQuotaBytes,
       configuredRemainingBytes,
       configuredUsagePercent,
-      remainingBytes: providerRemainingBytes,
-      usagePercent: providerUsagePercent,
+      remainingBytes: Math.max(0, MAX_APP_STORAGE_BYTES - combinedUsedBytes),
+      usagePercent: Math.min(
+        999,
+        Number(((combinedUsedBytes / MAX_APP_STORAGE_BYTES) * 100).toFixed(2))
+      ),
       quotaSource,
 
       providerQuotaAvailable: planQuota.providerQuotaAvailable,

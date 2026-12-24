@@ -1,15 +1,15 @@
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { LogOut, MapPin, Package, Shield, Trash2, User } from 'lucide-react';
+import { LogOut, MapPin, Package, Shield, Star, Trash2, User } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { AddressFormFields } from '../components/AddressFormFields';
 import { AuthPanel } from '../components/AuthPanel';
 import { useStore } from '../context/StoreContext';
-import { db } from '../lib/firebase';
 import {
   fetchAddresses,
   fetchCustomerOrders,
   removeAddress,
   saveAddress,
+  updateCustomerProfile,
 } from '../lib/firestoreService';
 import {
   formatDateTime,
@@ -25,7 +25,7 @@ import {
 import type { CustomerAddress, OrderRecord } from '../types/commerce';
 
 export function AccountPage() {
-  const { user, profile, authReady, isAnyStaff, staffRole, logout, sendVerification } = useStore();
+  const { user, profile, authReady, isAnyStaff, staffRole, logout, sendVerification, setProfileLocal } = useStore();
   const location = useLocation();
   const activeTab = location.pathname.includes('/orders')
     ? 'orders'
@@ -42,6 +42,7 @@ export function AccountPage() {
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
 
   const [showAddrForm, setShowAddrForm] = useState(false);
+  const [editingAddrId, setEditingAddrId] = useState<string | null>(null);
   const [addrForm, setAddrForm] = useState({
     recipientName: '',
     phone: '',
@@ -56,6 +57,7 @@ export function AccountPage() {
     isDefault: false,
   });
   const [addrErr, setAddrErr] = useState<string | null>(null);
+  const [savingAddr, setSavingAddr] = useState(false);
 
   useEffect(() => {
     document.title = 'My Account — FORM & FIT';
@@ -95,24 +97,17 @@ export function AccountPage() {
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileMsg(null);
-    await updateDoc(doc(db, 'users', user.uid), {
-      fullName: fullName.trim().slice(0, 120),
-      phone: phone.trim().slice(0, 24),
-      email: (user.email || '').slice(0, 160),
-      updatedAt: serverTimestamp(),
-    });
+    const trimmedName = fullName.trim().slice(0, 120);
+    const trimmedPhone = phone.trim().slice(0, 24);
+    await updateCustomerProfile(user.uid, { fullName: trimmedName, phone: trimmedPhone });
+    setProfileLocal({ fullName: trimmedName, phone: trimmedPhone });
     setProfileMsg('Profile saved.');
   };
 
-  const handleAddAddress = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAddrErr(null);
-    if (!isValidIndianPhone(addrForm.phone)) return setAddrErr('Enter a valid 10-digit Indian mobile number.');
-    if (!isValidIndianPin(addrForm.postalCode)) return setAddrErr('Enter a valid 6-digit Indian PIN code.');
-    await saveAddress(user.uid, addrForm);
-    const updated = await fetchAddresses(user.uid);
-    setAddresses(updated);
+  const resetAddrForm = () => {
+    setEditingAddrId(null);
     setShowAddrForm(false);
+    setAddrErr(null);
     setAddrForm({
       recipientName: '',
       phone: '',
@@ -126,6 +121,65 @@ export function AccountPage() {
       deliveryInstructions: '',
       isDefault: false,
     });
+  };
+
+  const startEditAddress = (a: CustomerAddress) => {
+    setEditingAddrId(a.id);
+    setAddrErr(null);
+    setAddrForm({
+      recipientName: a.recipientName,
+      phone: a.phone,
+      addressLine1: a.addressLine1,
+      addressLine2: a.addressLine2 || '',
+      landmark: a.landmark || '',
+      city: a.city,
+      district: a.district,
+      state: a.state || 'Tamil Nadu',
+      postalCode: a.postalCode,
+      deliveryInstructions: a.deliveryInstructions || '',
+      isDefault: Boolean(a.isDefault),
+    });
+    setShowAddrForm(true);
+  };
+
+  const handleSaveAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddrErr(null);
+    if (!isValidIndianPhone(addrForm.phone)) return setAddrErr('Enter a valid 10-digit Indian mobile number.');
+    if (!isValidIndianPin(addrForm.postalCode)) return setAddrErr('Enter a valid 6-digit Indian PIN code.');
+    setSavingAddr(true);
+    try {
+      await saveAddress(user.uid, addrForm, editingAddrId || undefined);
+      const updated = await fetchAddresses(user.uid);
+      setAddresses(updated);
+      resetAddrForm();
+    } catch (err) {
+      setAddrErr(err instanceof Error ? err.message : 'Unable to save address.');
+    } finally {
+      setSavingAddr(false);
+    }
+  };
+
+  const handleSetDefaultAddress = async (addr: CustomerAddress) => {
+    await saveAddress(
+      user.uid,
+      {
+        recipientName: addr.recipientName,
+        phone: addr.phone,
+        addressLine1: addr.addressLine1,
+        addressLine2: addr.addressLine2 || '',
+        landmark: addr.landmark || '',
+        city: addr.city,
+        district: addr.district,
+        state: addr.state,
+        postalCode: addr.postalCode,
+        deliveryInstructions: addr.deliveryInstructions || '',
+        isDefault: true,
+      },
+      addr.id
+    );
+    const updated = await fetchAddresses(user.uid);
+    setAddresses(updated);
   };
 
   const inputCls =
@@ -301,54 +355,56 @@ export function AccountPage() {
           <div className="mt-8 space-y-6">
             <button
               type="button"
-              onClick={() => setShowAddrForm((v) => !v)}
+              onClick={() => {
+                if (showAddrForm) resetAddrForm();
+                else setShowAddrForm(true);
+              }}
               className="btn-champagne inline-flex h-10 cursor-pointer items-center px-5 text-[11px] font-semibold uppercase tracking-[0.12em]"
             >
               {showAddrForm ? 'Cancel' : '+ Add New Address'}
             </button>
 
             {showAddrForm && (
-              <form onSubmit={handleAddAddress} className="grid grid-cols-1 gap-4 border border-[rgba(216,195,154,0.28)] bg-[#0f0f11] p-6 sm:grid-cols-2">
+              <form
+                onSubmit={handleSaveAddress}
+                className="space-y-5 border border-[rgba(216,195,154,0.28)] bg-[#0f0f11] p-6"
+              >
+                <h2 className="m-0 font-display text-[22px] font-normal text-[#f3ede2]">
+                  {editingAddrId ? 'Edit Address' : 'New Delivery Address'}
+                </h2>
+                <AddressFormFields
+                  idPrefix="account"
+                  value={{
+                    recipientName: addrForm.recipientName,
+                    phone: addrForm.phone,
+                    addressLine1: addrForm.addressLine1,
+                    addressLine2: addrForm.addressLine2,
+                    landmark: addrForm.landmark,
+                    city: addrForm.city,
+                    district: addrForm.district,
+                    state: addrForm.state,
+                    postalCode: addrForm.postalCode,
+                    deliveryInstructions: addrForm.deliveryInstructions,
+                  }}
+                  onChange={(next) => setAddrForm((prev) => ({ ...prev, ...next }))}
+                />
+                <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-[#f3ede2]">
+                  <input
+                    type="checkbox"
+                    checked={addrForm.isDefault}
+                    onChange={(e) => setAddrForm((prev) => ({ ...prev, isDefault: e.target.checked }))}
+                    className="accent-[#d8c39a]"
+                  />
+                  Set as default delivery address
+                </label>
+                {addrErr && <p className="m-0 text-[12.5px] text-rose-300">{addrErr}</p>}
                 <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Recipient Name *</label>
-                  <input required value={addrForm.recipientName} onChange={(e) => setAddrForm({ ...addrForm, recipientName: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Mobile Number *</label>
-                  <input required value={addrForm.phone} onChange={(e) => setAddrForm({ ...addrForm, phone: e.target.value })} className={inputCls} />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Address Line 1 *</label>
-                  <input required value={addrForm.addressLine1} onChange={(e) => setAddrForm({ ...addrForm, addressLine1: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Address Line 2</label>
-                  <input value={addrForm.addressLine2} onChange={(e) => setAddrForm({ ...addrForm, addressLine2: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Landmark</label>
-                  <input value={addrForm.landmark} onChange={(e) => setAddrForm({ ...addrForm, landmark: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">City *</label>
-                  <input required value={addrForm.city} onChange={(e) => setAddrForm({ ...addrForm, city: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">District *</label>
-                  <input required value={addrForm.district} onChange={(e) => setAddrForm({ ...addrForm, district: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">State *</label>
-                  <input required value={addrForm.state} onChange={(e) => setAddrForm({ ...addrForm, state: e.target.value })} className={inputCls} />
-                </div>
-                <div>
-                  <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">PIN Code *</label>
-                  <input required maxLength={6} value={addrForm.postalCode} onChange={(e) => setAddrForm({ ...addrForm, postalCode: e.target.value.replace(/\D/g, '') })} className={inputCls} />
-                </div>
-                {addrErr && <p className="m-0 text-[12.5px] text-rose-300 sm:col-span-2">{addrErr}</p>}
-                <div className="sm:col-span-2">
-                  <button type="submit" className="btn-champagne inline-flex h-10 cursor-pointer items-center px-6 text-[11px] font-semibold uppercase tracking-[0.12em]">
-                    Save Address
+                  <button
+                    type="submit"
+                    disabled={savingAddr}
+                    className="btn-champagne inline-flex h-10 cursor-pointer items-center px-6 text-[11px] font-semibold uppercase tracking-[0.12em] disabled:opacity-50"
+                  >
+                    {savingAddr ? 'Saving...' : editingAddrId ? 'Update Address' : 'Save Address'}
                   </button>
                 </div>
               </form>
@@ -356,9 +412,21 @@ export function AccountPage() {
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {addresses.map((a) => (
-                <div key={a.id} className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">
+                <div
+                  key={a.id}
+                  className={`border bg-[#0f0f11] p-5 ${
+                    a.isDefault ? 'border-[#d8c39a]/55' : 'border-[rgba(243,237,226,0.12)]'
+                  }`}
+                >
                   <div className="flex items-start justify-between gap-2">
-                    <p className="m-0 font-semibold text-[#f3ede2]">{a.recipientName}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="m-0 font-semibold text-[#f3ede2]">{a.recipientName}</p>
+                      {a.isDefault && (
+                        <span className="border border-[#d8c39a]/45 bg-[#d8c39a]/12 px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-[0.1em] text-[#d8c39a]">
+                          Default
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={async () => {
@@ -373,11 +441,30 @@ export function AccountPage() {
                   </div>
                   <p className="m-0 mt-1 text-[13px] text-[#a69e90]">
                     {a.addressLine1}{a.addressLine2 ? `, ${a.addressLine2}` : ''}
+                    {a.landmark ? ` (Near ${a.landmark})` : ''}
                     <br />
                     {a.city}, {a.district}, {a.state} — {a.postalCode}
                     <br />
                     Phone: {a.phone}
                   </p>
+                  <div className="mt-3 flex flex-wrap gap-2 border-t border-[rgba(243,237,226,0.08)] pt-3">
+                    <button
+                      type="button"
+                      onClick={() => startEditAddress(a)}
+                      className="cursor-pointer border border-[rgba(243,237,226,0.2)] bg-transparent px-3 py-1 text-[10.5px] uppercase tracking-[0.1em] text-[#f3ede2] hover:border-[#d8c39a]"
+                    >
+                      Edit
+                    </button>
+                    {!a.isDefault && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetDefaultAddress(a)}
+                        className="inline-flex cursor-pointer items-center gap-1 border border-[rgba(216,195,154,0.35)] bg-transparent px-3 py-1 text-[10.5px] uppercase tracking-[0.1em] text-[#d8c39a]"
+                      >
+                        <Star size={11} /> Set Default
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

@@ -22,6 +22,7 @@ import {
   saveRunwayModelAdmin,
   uploadPublicImage,
 } from '../../lib/firestoreService';
+import { CustomRunwayBuilder } from './CustomRunwayBuilder';
 import type {
   ProductRecord,
   RunwayModelItem,
@@ -48,6 +49,7 @@ function isPromotableOtherPath(storagePath?: string): boolean {
 
 export function AdminRunwayPage() {
   const { settings } = useStore();
+  const [activeTab, setActiveTab] = useState<'default' | 'custom'>('default');
   const [models, setModels] = useState<RunwayModelRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [signedPreviews, setSignedPreviews] = useState<Record<string, string>>({});
@@ -629,28 +631,60 @@ export function AdminRunwayPage() {
           >
             Homepage CMS
           </Link>
-          <button
-            type="button"
-            onClick={resetForm}
-            className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-5 text-[11px] font-semibold uppercase tracking-[0.14em]"
-          >
-            <Plus size={14} /> New Look
-          </button>
+          {activeTab === 'default' && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="btn-outline-luxury inline-flex h-10 cursor-pointer items-center gap-2 px-5 text-[11px] font-semibold uppercase tracking-[0.14em]"
+            >
+              <Plus size={14} /> New Look
+            </button>
+          )}
         </div>
       </div>
 
-      {error && (
-        <div className="border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-[13px] text-emerald-200">
-          {notice}
-        </div>
-      )}
+      {/* Default vs New Runway Mode Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-[rgba(243,237,226,0.12)] pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab('default')}
+          className={`h-10 cursor-pointer border px-5 text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors ${
+            activeTab === 'default'
+              ? 'border-[#d8c39a] bg-[#d8c39a]/15 text-[#d8c39a]'
+              : 'border-[rgba(243,237,226,0.16)] bg-transparent text-[#a69e90] hover:text-[#f3ede2]'
+          }`}
+        >
+          Default Runway
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('custom')}
+          className={`h-10 cursor-pointer border px-5 text-[11px] font-semibold uppercase tracking-[0.14em] transition-colors ${
+            activeTab === 'custom'
+              ? 'border-[#d8c39a] bg-[#d8c39a]/15 text-[#d8c39a]'
+              : 'border-[rgba(243,237,226,0.16)] bg-transparent text-[#a69e90] hover:text-[#f3ede2]'
+          }`}
+        >
+          New Runway Builder
+        </button>
+      </div>
 
-      <div className="grid grid-cols-1 gap-8 xl:grid-cols-[1.05fr_0.95fr]">
+      {activeTab === 'custom' ? (
+        <CustomRunwayBuilder />
+      ) : (
+        <>
+          {error && (
+            <div className="border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">
+              {error}
+            </div>
+          )}
+          {notice && (
+            <div className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-[13px] text-emerald-200">
+              {notice}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-8 xl:grid-cols-[1.05fr_0.95fr]">
         {/* Editor Form */}
         <form
           onSubmit={handleSave}
@@ -1148,6 +1182,8 @@ export function AdminRunwayPage() {
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

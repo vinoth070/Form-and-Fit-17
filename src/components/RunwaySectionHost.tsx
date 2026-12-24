@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useHomepageCms } from '../context/HomepageCmsContext';
 import { useStore } from '../context/StoreContext';
 import { RUNWAY_LOOKS, type RunwayLook, type RunwayPiece } from '../data/brand';
-import { fetchPublishedRunwayModels } from '../lib/firestoreService';
+import { fetchPublishedCustomRunwayById, fetchPublishedRunwayModels } from '../lib/firestoreService';
 import {
   registerRunwayElement,
   type RunwayPieceDetailEvent,
@@ -13,7 +13,7 @@ import {
   mountRunwayBackdropScene,
   type RunwayBackdropController,
 } from '../three/runwayBackdropScene';
-import type { ProductRecord, RunwayModelRecord } from '../types/commerce';
+import type { CustomRunwayConfig, ProductRecord, RunwayModelRecord } from '../types/commerce';
 
 interface RunwaySectionHostProps {
   onSelectPiece: (piece: RunwayPiece) => void;
@@ -47,7 +47,7 @@ export function RunwaySectionHost({
   onSelectPiece,
   onOpenSizeGuide,
 }: RunwaySectionHostProps) {
-  const { products } = useStore();
+  const { products, settings } = useStore();
   const { getSectionContent } = useHomepageCms();
   const runwayCms = getSectionContent('runway');
   const runwayHeading = runwayCms?.heading || 'FORM & FIT — Try the Look.';
@@ -64,6 +64,7 @@ export function RunwaySectionHost({
   onSelectPieceRef.current = onSelectPiece;
 
   const [hostModels, setHostModels] = useState<RunwayModelRecord[]>([]);
+  const [customRunway, setCustomRunway] = useState<CustomRunwayConfig | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -79,7 +80,85 @@ export function RunwaySectionHost({
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    if (settings.activeRunwayMode === 'custom' && settings.activeRunwayId) {
+      fetchPublishedCustomRunwayById(settings.activeRunwayId)
+        .then((cfg) => {
+          if (active) setCustomRunway(cfg);
+        })
+        .catch(() => {
+          if (active) setCustomRunway(null);
+        });
+    } else {
+      setCustomRunway(null);
+    }
+    return () => {
+      active = false;
+    };
+  }, [settings.activeRunwayMode, settings.activeRunwayId]);
+
+  const activeCustomModels = useMemo(() => {
+    if (!customRunway || customRunway.status !== 'published') return [];
+    return [...(customRunway.models || [])]
+      .filter((m) => Boolean(m.modelImageUrl))
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  }, [customRunway]);
+
   const looks: EnhancedRunwayLook[] = useMemo(() => {
+    if (activeCustomModels.length > 0) {
+      const byId = new Map<string, ProductRecord>();
+      const bySlug = new Map<string, ProductRecord>();
+      for (const prod of products) {
+        byId.set(prod.id, prod);
+        if (prod.slug) bySlug.set(prod.slug, prod);
+      }
+
+      return Array.from({ length: 6 }, (_, slotIdx) => {
+        const model = activeCustomModels[slotIdx % activeCustomModels.length];
+        const modelNum = String(slotIdx + 1).padStart(2, '0');
+        const pins = (model.pins || []).filter((p) => p.isPublished !== false).slice(0, 6);
+        const pieces: EnhancedRunwayPiece[] = pins.map((pin, pIdx) => {
+          const linkedProd =
+            (pin.productId ? byId.get(pin.productId) : undefined) ||
+            (pin.productSlug ? bySlug.get(pin.productSlug) : undefined);
+          const pinNumber = ((pIdx % 3) + 1) as 1 | 2 | 3;
+          return {
+            pinNumber,
+            name: pin.name || linkedProd?.name || 'Featured Piece',
+            category: pin.category || linkedProd?.categoryName || 'Menswear',
+            description:
+              pin.description ||
+              linkedProd?.shortDescription ||
+              'Curated pairing featured on the FORM & FIT runway.',
+            image: pin.image || linkedProd?.primaryImageUrl || model.modelImageUrl,
+            thumbWidth: 320,
+            thumbHeight: 400,
+            isNew: false,
+            pinLeft: `${Math.min(95, Math.max(5, Number(pin.xPercent) || 50))}%`,
+            pinTop: `${Math.min(95, Math.max(5, Number(pin.yPercent) || 40))}%`,
+            lookName: model.name,
+            lookNumber: model.number || modelNum,
+            productSlug: linkedProd?.slug || pin.productSlug,
+            outOfStock: isProductOutOfStock(linkedProd, false),
+          };
+        });
+
+        return {
+          index: slotIdx,
+          number: model.number || modelNum,
+          name: model.name,
+          editorialNote: model.description || 'Styled from the FORM & FIT collection.',
+          model640: model.modelImageUrl,
+          model1080: model.modelImageUrl,
+          alt: model.alt || model.name,
+          piecesLabel: `${pieces.length} ${pieces.length === 1 ? 'piece' : 'pieces'}`,
+          pieces,
+          showDetails: model.showDetails !== false,
+        };
+      });
+    }
+
     if (hostModels.length === 0) {
       return RUNWAY_LOOKS.map((l) => ({
         ...l,
@@ -148,9 +227,12 @@ export function RunwaySectionHost({
   looksRef.current = looks;
 
   const runwayKey = useMemo(() => {
+    if (activeCustomModels.length > 0 && customRunway) {
+      return `rw-custom-${customRunway.id}-${activeCustomModels.map((m) => m.id).join('-')}`;
+    }
     if (hostModels.length === 0) return 'rw-default';
     return `rw-cms-${hostModels.map((m) => m.id).join('-')}`;
-  }, [hostModels]);
+  }, [activeCustomModels, customRunway, hostModels]);
 
   useEffect(() => {
     registerRunwayElement();
@@ -266,6 +348,10 @@ export function RunwaySectionHost({
     '--rw-max': 'none',
     '--rw-speed': '5s',
     '--rw-ax': '50%',
+    ...(customRunway ? {
+      '--rw-custom-spacing': `${customRunway.spacing || 340}px`,
+      '--rw-custom-depth': `${typeof customRunway.depth === 'number' ? customRunway.depth : 180}px`,
+    } : {}),
   } as React.CSSProperties;
 
   const customElementProps: Record<string, unknown> = {
@@ -284,7 +370,7 @@ export function RunwaySectionHost({
     'data-mheight-mode': 'custom',
     'data-mheight-vh': '109',
     'data-reflect': 'false',
-    'data-autoplay': 'true',
+    'data-autoplay': customRunway ? String(Boolean(customRunway.autoplay)) : 'true',
     'data-speed': '5000',
     style: inlineTokens,
   };

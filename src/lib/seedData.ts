@@ -1,6 +1,7 @@
 import { BRAND, COLLECTION_IMAGES } from '../data/brand';
 import type { CategoryRecord, ProductType, SizeGuideRecord, StoreSettings } from '../types/commerce';
 import { slugify } from './format';
+import { MAX_APP_STORAGE_BYTES } from './storageLimits';
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   whatsappNumber: '917358802188',
@@ -28,7 +29,10 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   instagramUrl: BRAND.instagramUrl,
   whatsappGroupUrl: BRAND.whatsappGroupUrl,
   mapsUrl: BRAND.mapsUrl,
-  storageQuotaBytes: 0, // 0 = not configured (never assume a provider storage quota)
+  storageQuotaBytes: MAX_APP_STORAGE_BYTES,
+  runwayEnabled: true,
+  activeRunwayMode: 'default',
+  activeRunwayId: '',
 };
 
 export const INITIAL_CATEGORY_SEEDS: Array<Omit<CategoryRecord, 'createdAt' | 'updatedAt'>> = [

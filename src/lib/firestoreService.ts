@@ -51,6 +51,7 @@ import type {
   CartItemRecord,
   CategoryRecord,
   CouponRecord,
+  CustomRunwayConfig,
   CustomerAddress,
   HomepageCmsItem,
   HomepageDraftRecord,
@@ -178,6 +179,9 @@ export async function saveStoreSettings(settings: Partial<StoreSettings>): Promi
         const rawQuota = Number(settings.storageQuotaBytes ?? current.storageQuotaBytes ?? 0);
         return Number.isFinite(rawQuota) && rawQuota > 0 ? Math.round(rawQuota) : 0;
       })(),
+      runwayEnabled: settings.runwayEnabled ?? current.runwayEnabled ?? true,
+      activeRunwayMode: settings.activeRunwayMode ?? current.activeRunwayMode ?? 'default',
+      activeRunwayId: (settings.activeRunwayId ?? current.activeRunwayId ?? '').slice(0, 128),
       updatedBy: (user.email || user.uid).slice(0, 160),
       updatedAt: serverTimestamp(),
     };
@@ -700,6 +704,11 @@ export interface SupabaseStorageUsageResponse {
   combinedFileCount?: number;
   combinedImageCount?: number;
 
+  maxAppStorageBytes?: number;
+  maxAppStorageLabel?: string;
+  maxAppStorageRemainingBytes?: number;
+  maxAppStorageUsagePercent?: number;
+
   maxFileSizeBytes: number;
   allowedMimeTypes: string[];
   configuredQuotaBytes: number | null;
@@ -901,8 +910,9 @@ export async function promoteProductImageVisibility(params: {
 export async function deleteStorageObjectByPath(
   storagePath: string,
   publicUrl?: string,
-  bucket: string = SUPABASE_MEDIA_BUCKET
-): Promise<{ deleted: true; path: string }> {
+  bucket: string = SUPABASE_MEDIA_BUCKET,
+  mode: 'permanent' | 'trash' | 'restore' = 'permanent'
+): Promise<{ deleted?: true; trashed?: true; restored?: true; path: string }> {
   const res = await fetchWithFreshFirebaseToken('/api/storage/delete', {
     method: 'POST',
     headers: {
@@ -911,6 +921,7 @@ export async function deleteStorageObjectByPath(
     body: JSON.stringify({
       path: storagePath,
       bucket,
+      mode,
       ...(publicUrl ? { publicUrl } : {}),
     }),
   });
@@ -919,26 +930,50 @@ export async function deleteStorageObjectByPath(
       res,
       res.status === 404
         ? 'Delete API route (/api/storage/delete) is not available in this preview host. Deploy to Vercel with server env vars to delete Supabase objects securely.'
-        : `Unable to delete image from Supabase Storage (HTTP ${res.status}).`
+        : `Unable to update image in Supabase Storage (HTTP ${res.status}).`
     );
     throw new Error(msg);
   }
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     throw new Error(
-      'Delete API route (/api/storage/delete) returned HTML instead of JSON. This preview host does not run Vercel serverless routes; no file was deleted.'
+      'Delete API route (/api/storage/delete) returned HTML instead of JSON. This preview host does not run Vercel serverless routes; no file was modified.'
     );
   }
-  const payload = (await res.json().catch(() => null)) as { deleted?: boolean; error?: string; path?: string } | null;
-  if (!payload || payload.deleted !== true) {
-    throw new Error(payload?.error || 'Server did not confirm deletion from Supabase Storage.');
+  const payload = (await res.json().catch(() => null)) as {
+    deleted?: boolean;
+    trashed?: boolean;
+    restored?: boolean;
+    error?: string;
+    path?: string;
+  } | null;
+  if (!payload || (!payload.deleted && !payload.trashed && !payload.restored)) {
+    throw new Error(payload?.error || 'Server did not confirm the storage operation.');
   }
-  return { deleted: true, path: payload.path || storagePath };
+  return {
+    ...(payload.deleted ? { deleted: true as const } : {}),
+    ...(payload.trashed ? { trashed: true as const } : {}),
+    ...(payload.restored ? { restored: true as const } : {}),
+    path: payload.path || storagePath,
+  };
+}
+
+export async function releaseStorageReservation(reservationId: string): Promise<void> {
+  if (!reservationId) return;
+  try {
+    await fetchWithFreshFirebaseToken('/api/storage/release', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reservationId }),
+    });
+  } catch {
+    // TTL expiration cleans up stale reservations automatically
+  }
 }
 
 async function requestOrphanSupabaseDelete(storagePath: string, bucket: string): Promise<void> {
   try {
-    await deleteStorageObjectByPath(storagePath, undefined, bucket);
+    await deleteStorageObjectByPath(storagePath, undefined, bucket, 'permanent');
   } catch {
     // Best-effort orphan cleanup only; primary error is still raised.
   }
@@ -975,6 +1010,7 @@ export async function uploadPublicImage(params: {
   quotaBytes: number;
   usedBytes: number;
   visibility?: 'draft' | 'published';
+  signal?: AbortSignal;
 }): Promise<{
   url: string;
   previewUrl?: string;
@@ -1002,6 +1038,9 @@ export async function uploadPublicImage(params: {
   const requestedVisibility: 'draft' | 'published' =
     canonicalFolder !== 'payment-qr' && params.visibility === 'draft' ? 'draft' : 'published';
   const compressed = await compressImageFile(params.file);
+  if (params.signal?.aborted) {
+    throw new Error('Upload cancelled.');
+  }
   if (compressed.blob.size > MAX_MEDIA_UPLOAD_BYTES) {
     throw new Error('Processed image exceeds the 10 MB maximum upload limit.');
   }
@@ -1013,9 +1052,10 @@ export async function uploadPublicImage(params: {
   const safeOwnerId = slugify(params.ownerId) || 'general';
   const safeBaseName = slugify(params.file.name.replace(/\.[^/.]+$/, '')) || 'image';
 
-  // Step 1: Request server-verified signed upload URL (verifies Firebase ID token + auto-refreshes once on 401)
+  // Step 1: Request server-verified signed upload URL (enforces 700 MiB app cap + durable Firestore reservation)
   const authRes = await fetchWithFreshFirebaseToken('/api/storage/upload', {
     method: 'POST',
+    signal: params.signal,
     headers: {
       'Content-Type': 'application/json',
     },
@@ -1049,6 +1089,7 @@ export async function uploadPublicImage(params: {
     bucket: string;
     path: string;
     fileName?: string;
+    reservationId?: string;
     token: string;
     signedUrl: string;
     publicUrl?: string | null;
@@ -1056,107 +1097,127 @@ export async function uploadPublicImage(params: {
   };
 
   if (!uploadAuth?.path || !uploadAuth?.token) {
+    if (uploadAuth?.reservationId) await releaseStorageReservation(uploadAuth.reservationId);
     throw new Error('Server returned an incomplete upload authorization.');
   }
 
+  const reservationId = uploadAuth.reservationId || '';
   const targetBucket = uploadAuth.bucket || SUPABASE_MEDIA_BUCKET;
   const isPrivateDraft = Boolean(uploadAuth.isPrivate || targetBucket === SUPABASE_PRIVATE_DRAFT_BUCKET);
 
   params.onProgress?.(35);
 
-  // Step 2: Upload bytes directly to Supabase Storage (private bucket for draft products, public bucket for live assets)
-  const publicClient = getPublicSupabaseClient();
-  if (publicClient) {
-    const { error: uploadErr } = await publicClient.storage
-      .from(targetBucket)
-      .uploadToSignedUrl(uploadAuth.path, uploadAuth.token, compressed.blob, {
-        contentType: compressed.mimeType,
-        cacheControl: isPrivateDraft ? '300' : '31536000',
-        upsert: false,
-      });
-    if (uploadErr) {
-      throw new Error(`Supabase upload failed: ${uploadErr.message}`);
-    }
-  } else if (uploadAuth.signedUrl) {
-    const putRes = await fetch(uploadAuth.signedUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': compressed.mimeType,
-        'x-upsert': 'false',
-      },
-      body: compressed.blob,
-    });
-    if (!putRes.ok) {
-      throw new Error(`Supabase signed upload failed (HTTP ${putRes.status}). Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.`);
-    }
-  } else {
-    throw new Error('Supabase public client is not configured (set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY).');
-  }
-
-  params.onProgress?.(80);
-
-  let url = '';
-  let previewUrl: string | undefined;
-
-  if (isPrivateDraft) {
-    // Draft product images never store a public URL; fetch a short-lived admin signed URL for preview only.
-    const signedPreview = await fetchPrivateDraftSignedUrl(uploadAuth.path, targetBucket);
-    previewUrl = signedPreview || undefined;
-  } else {
-    url =
-      getPublicProductImageUrl(uploadAuth.path, targetBucket) ||
-      uploadAuth.publicUrl ||
-      '';
-    if (!url) {
-      await requestOrphanSupabaseDelete(uploadAuth.path, targetBucket);
-      throw new Error(
-        'Image uploaded, but its public URL could not be resolved. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
-      );
-    }
-    previewUrl = url;
-  }
-
-  const finalFileName = (uploadAuth.fileName || uploadAuth.path.split('/').pop() || `${safeBaseName}.webp`).slice(0, 200);
-  const assetId = generateId('asset');
-
-  // Step 3: Save metadata record in Firestore (clean up orphan in Supabase on failure)
   try {
-    await setDoc(doc(db, 'mediaAssets', assetId), {
-      bucket: targetBucket,
-      storagePath: uploadAuth.path,
-      publicUrl: url,
-      ownerType: ownerTypeForFolder(canonicalFolder),
-      ownerId: safeOwnerId.slice(0, 128),
-      fileName: finalFileName,
-      fileSizeBytes: compressed.blob.size,
-      mimeType: compressed.mimeType,
-      uploadedBy: (user.email || user.uid).slice(0, 160),
-      createdAt: serverTimestamp(),
+    // Step 2: Upload bytes directly to Supabase Storage (supports AbortSignal cancellation)
+    const publicClient = getPublicSupabaseClient();
+    if (uploadAuth.signedUrl && params.signal) {
+      const putRes = await fetch(uploadAuth.signedUrl, {
+        method: 'PUT',
+        signal: params.signal,
+        headers: {
+          'Content-Type': compressed.mimeType,
+          'x-upsert': 'false',
+        },
+        body: compressed.blob,
+      });
+      if (!putRes.ok) {
+        throw new Error(`Supabase signed upload failed (HTTP ${putRes.status}). Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.`);
+      }
+    } else if (publicClient) {
+      const { error: uploadErr } = await publicClient.storage
+        .from(targetBucket)
+        .uploadToSignedUrl(uploadAuth.path, uploadAuth.token, compressed.blob, {
+          contentType: compressed.mimeType,
+          cacheControl: isPrivateDraft ? '300' : '31536000',
+          upsert: false,
+        });
+      if (uploadErr) {
+        throw new Error(`Supabase upload failed: ${uploadErr.message}`);
+      }
+    } else if (uploadAuth.signedUrl) {
+      const putRes = await fetch(uploadAuth.signedUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': compressed.mimeType,
+          'x-upsert': 'false',
+        },
+        body: compressed.blob,
+      });
+      if (!putRes.ok) {
+        throw new Error(`Supabase signed upload failed (HTTP ${putRes.status}). Check VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.`);
+      }
+    } else {
+      throw new Error('Supabase public client is not configured (set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY).');
+    }
+
+    params.onProgress?.(80);
+
+    let url = '';
+    let previewUrl: string | undefined;
+
+    if (isPrivateDraft) {
+      const signedPreview = await fetchPrivateDraftSignedUrl(uploadAuth.path, targetBucket);
+      previewUrl = signedPreview || undefined;
+    } else {
+      url =
+        getPublicProductImageUrl(uploadAuth.path, targetBucket) ||
+        uploadAuth.publicUrl ||
+        '';
+      if (!url) {
+        await requestOrphanSupabaseDelete(uploadAuth.path, targetBucket);
+        throw new Error(
+          'Image uploaded, but its public URL could not be resolved. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.'
+        );
+      }
+      previewUrl = url;
+    }
+
+    const finalFileName = (uploadAuth.fileName || uploadAuth.path.split('/').pop() || `${safeBaseName}.webp`).slice(0, 200);
+    const assetId = generateId('asset');
+
+    // Step 3: Save metadata record in Firestore (clean up orphan in Supabase on failure)
+    try {
+      await setDoc(doc(db, 'mediaAssets', assetId), {
+        bucket: targetBucket,
+        storagePath: uploadAuth.path,
+        publicUrl: url,
+        ownerType: ownerTypeForFolder(canonicalFolder),
+        ownerId: safeOwnerId.slice(0, 128),
+        fileName: finalFileName,
+        fileSizeBytes: compressed.blob.size,
+        mimeType: compressed.mimeType,
+        uploadedBy: (user.email || user.uid).slice(0, 160),
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      await requestOrphanSupabaseDelete(uploadAuth.path, targetBucket);
+      handleFirestoreError(err, OperationType.CREATE, `mediaAssets/${assetId}`);
+    }
+
+    await recordAuditLog({
+      action: isPrivateDraft ? 'UPLOAD_PRIVATE_DRAFT_MEDIA' : 'UPLOAD_MEDIA',
+      entityType: 'mediaAsset',
+      entityId: assetId,
+      summary: `Uploaded ${finalFileName} to ${targetBucket}/${canonicalFolder} (${compressed.blob.size} bytes)`,
     });
-  } catch (err) {
-    await requestOrphanSupabaseDelete(uploadAuth.path, targetBucket);
-    handleFirestoreError(err, OperationType.CREATE, `mediaAssets/${assetId}`);
+
+    params.onProgress?.(100);
+
+    return {
+      url,
+      previewUrl,
+      storagePath: uploadAuth.path,
+      bucket: targetBucket,
+      isPrivateDraft,
+      sizeBytes: compressed.blob.size,
+      mimeType: compressed.mimeType,
+      assetId,
+    };
+  } finally {
+    if (reservationId) {
+      void releaseStorageReservation(reservationId);
+    }
   }
-
-  await recordAuditLog({
-    action: isPrivateDraft ? 'UPLOAD_PRIVATE_DRAFT_MEDIA' : 'UPLOAD_MEDIA',
-    entityType: 'mediaAsset',
-    entityId: assetId,
-    summary: `Uploaded ${finalFileName} to ${targetBucket}/${canonicalFolder} (${compressed.blob.size} bytes)`,
-  });
-
-  params.onProgress?.(100);
-
-  return {
-    url,
-    previewUrl,
-    storagePath: uploadAuth.path,
-    bucket: targetBucket,
-    isPrivateDraft,
-    sizeBytes: compressed.blob.size,
-    mimeType: compressed.mimeType,
-    assetId,
-  };
 }
 
 export async function fetchMediaAssetsAdmin(): Promise<MediaAssetRecord[]> {
@@ -1338,210 +1399,54 @@ export async function createOrderTransactional(params: {
   if (!user) throw new Error('Please sign in to place an order.');
   if (params.cartItems.length === 0) throw new Error('Your cart is empty.');
 
-  // Idempotency guard: prevent duplicate orders from repeated taps
-  const existingSnap = await getDocs(
-    query(
-      collection(db, 'orders'),
-      where('customerId', '==', user.uid),
-      where('idempotencyKey', '==', params.idempotencyKey),
-      limit(1)
-    )
-  );
-  if (!existingSnap.empty) {
-    const d = existingSnap.docs[0];
-    return { id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) };
+  // Route order creation exclusively through the trusted atomic server API (/api/orders/create)
+  // so customers can never tamper with prices, coupons, or product inventory directly.
+  const res = await fetchWithFreshFirebaseToken('/api/orders/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      idempotencyKey: params.idempotencyKey,
+      items: params.cartItems.map((ci) => ({
+        productId: ci.productId,
+        size: ci.size,
+        color: ci.color || '',
+        quantity: ci.quantity,
+        alterationTypes: ci.alterationTypes || [],
+        alterationNote: ci.alterationNote || '',
+      })),
+      customerName: params.customerName,
+      customerEmail: params.customerEmail,
+      customerPhone: params.customerPhone,
+      shippingAddress: params.shippingAddress,
+      paymentMethod: params.paymentMethod,
+      customerNote: params.customerNote || '',
+      alterationNote: params.alterationNote || '',
+      couponCode: params.couponCode || '',
+      preserveCart: Boolean(params.preserveCart),
+    }),
+  });
+
+  if (!res.ok) {
+    const fallbackMsg =
+      res.status === 404 || res.status === 503
+        ? 'Secure checkout service (/api/orders/create) is currently unavailable in this preview environment. Please deploy on Vercel with Firebase Admin env vars or confirm your order via WhatsApp.'
+        : `Order could not be placed (HTTP ${res.status}).`;
+    const msg = await readApiErrorMessage(res, fallbackMsg);
+    throw new Error(msg);
   }
 
-  const settings = await fetchStoreSettings();
-  const orderId = generateId('ord');
-  const publicOrderNumber = generateOrderNumber();
-
-  try {
-    const createdOrder = await runTransaction(db, async (tx) => {
-      const items: OrderItemSnapshot[] = [];
-      let subtotalInr = 0;
-      const productStateMap = new Map<string, ProductRecord>();
-
-      // Phase 1: ALL reads first (Firestore transaction requirement).
-      const uniqueProductIds = Array.from(new Set(params.cartItems.map((ci) => ci.productId)));
-      for (const pid of uniqueProductIds) {
-        const prodRef = doc(db, 'products', pid);
-        const prodSnap = await tx.get(prodRef);
-        if (!prodSnap.exists()) {
-          throw new Error('One of the items in your bag is no longer available.');
-        }
-        const data = prodSnap.data() as ProductRecord;
-        productStateMap.set(pid, {
-          ...data,
-          variants: (data.variants || []).map((v) => ({ ...v })),
-        });
-      }
-
-      // Re-read coupon inside read phase if provided
-      let couponDocData: CouponRecord | null = null;
-      let cleanCouponCode = '';
-      if (params.couponCode && params.couponCode.trim()) {
-        cleanCouponCode = params.couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-        const couponSnap = await tx.get(doc(db, 'coupons', cleanCouponCode));
-        if (!couponSnap.exists()) {
-          throw new Error(`Coupon "${cleanCouponCode}" is invalid or no longer active.`);
-        }
-        couponDocData = couponSnap.data() as CouponRecord;
-      }
-
-      // Phase 2: Validate stock & compute decrements in memory (supports multiple sizes of same product)
-      const modifiedProductIds = new Set<string>();
-      for (const ci of params.cartItems) {
-        const prod = productStateMap.get(ci.productId);
-        if (!prod) throw new Error('One of the items in your bag is no longer available.');
-        if (!prod.isPublished || prod.isArchived) {
-          throw new Error(`"${prod.name}" is currently unavailable.`);
-        }
-        if (prod.priceInr <= 0) {
-          throw new Error(`"${prod.name}" does not have a confirmed price yet.`);
-        }
-        const variants = prod.variants || [];
-        const variantIdx = variants.findIndex((v) => v.size === ci.size);
-        const availableStock = variantIdx >= 0 ? Math.max(0, Number(variants[variantIdx].stock) || 0) : Math.max(0, Number(prod.stockQuantity) || 0);
-        if (ci.quantity < 1 || ci.quantity > availableStock) {
-          throw new Error(`Only ${availableStock} left for "${prod.name}" (Size ${ci.size}).`);
-        }
-
-        if (variantIdx >= 0) {
-          const nextVariantStock = Math.max(0, availableStock - ci.quantity);
-          variants[variantIdx] = {
-            ...variants[variantIdx],
-            stock: nextVariantStock,
-            available: nextVariantStock > 0,
-          };
-          prod.variants = variants;
-          prod.stockQuantity = variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock) || 0), 0);
-        } else {
-          prod.stockQuantity = Math.max(0, availableStock - ci.quantity);
-        }
-        prod.stockStatus = computeStockStatus(prod.stockQuantity);
-        modifiedProductIds.add(ci.productId);
-
-        const unitPriceInr = Number(prod.priceInr);
-        const lineTotalInr = unitPriceInr * ci.quantity;
-        subtotalInr += lineTotalInr;
-
-        items.push({
-          productId: ci.productId,
-          name: prod.name,
-          slug: prod.slug,
-          imageUrl: prod.primaryImageUrl || prod.images?.[0]?.url || '',
-          size: ci.size,
-          color: ci.color || prod.color || '',
-          unitPriceInr,
-          quantity: ci.quantity,
-          lineTotalInr,
-        });
-      }
-
-      const qualifiesFree =
-        (settings.freeShippingAboveInr || 0) > 0 && subtotalInr >= (settings.freeShippingAboveInr || 0);
-      const shippingFeeInr = qualifiesFree ? 0 : Math.max(0, Number(settings.shippingFeeInr) || 0);
-
-      let discountInr = 0;
-      let appliedCouponCode = '';
-      if (couponDocData && cleanCouponCode) {
-        if (!couponDocData.isActive) throw new Error(`Coupon "${cleanCouponCode}" is disabled.`);
-        if (couponDocData.expiresAt && new Date(couponDocData.expiresAt).getTime() < Date.now()) {
-          throw new Error(`Coupon "${cleanCouponCode}" has expired.`);
-        }
-        if (subtotalInr < (couponDocData.minOrderInr || 0)) {
-          throw new Error(`Minimum order of ₹${couponDocData.minOrderInr} required for coupon "${cleanCouponCode}".`);
-        }
-        if (couponDocData.usageLimit && couponDocData.usedCount >= couponDocData.usageLimit) {
-          throw new Error(`Coupon "${cleanCouponCode}" has reached its usage limit.`);
-        }
-        const rawDiscount =
-          couponDocData.discountType === 'percentage'
-            ? Math.round((subtotalInr * Number(couponDocData.discountValue)) / 100)
-            : Number(couponDocData.discountValue);
-        const capped = couponDocData.maxDiscountInr && couponDocData.maxDiscountInr > 0
-          ? Math.min(rawDiscount, Number(couponDocData.maxDiscountInr))
-          : rawDiscount;
-        discountInr = Math.max(0, Math.min(subtotalInr, Math.round(capped)));
-        appliedCouponCode = cleanCouponCode;
-      }
-
-      const totalInr = Math.max(0, subtotalInr + shippingFeeInr - discountInr);
-
-      // Phase 3: ALL writes after reads complete (atomic stock decrement + order creation)
-      for (const pid of modifiedProductIds) {
-        const updatedProd = productStateMap.get(pid);
-        if (!updatedProd) continue;
-        tx.update(doc(db, 'products', pid), {
-          variants: updatedProd.variants || [],
-          stockQuantity: updatedProd.stockQuantity,
-          stockStatus: updatedProd.stockStatus,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      const alterationNote = (params.alterationNote || '').trim().slice(0, 600);
-      const orderDoc = {
-        publicOrderNumber,
-        idempotencyKey: params.idempotencyKey,
-        customerId: user.uid,
-        customerName: params.customerName.trim().slice(0, 120),
-        customerEmail: params.customerEmail.trim().slice(0, 160),
-        customerPhone: params.customerPhone.trim().slice(0, 20),
-        shippingAddress: params.shippingAddress,
-        items,
-        subtotalInr,
-        shippingFeeInr,
-        discountInr,
-        ...(appliedCouponCode ? { couponCode: appliedCouponCode } : {}),
-        totalInr,
-        currency: 'INR' as const,
-        paymentMethod: params.paymentMethod,
-        paymentStatus: params.paymentMethod === 'upi_qr' ? ('instructions_shown' as const) : ('not_started' as const),
-        orderStatus: 'placed' as const,
-        customerNote: (params.customerNote || '').trim().slice(0, 500),
-        ...(alterationNote ? { alterationNote } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      tx.set(doc(db, 'orders', orderId), orderDoc);
-
-      const evId = generateId('ev');
-      tx.set(doc(db, 'orders', orderId, 'timeline', evId), {
-        orderId,
-        oldStatus: 'new',
-        newStatus: 'placed',
-        message:
-          params.paymentMethod === 'upi_qr'
-            ? 'Order placed. Awaiting manual UPI payment & UTR submission.'
-            : 'Order placed. Awaiting confirmation on WhatsApp.',
-        visibleToCustomer: true,
-        changedBy: user.email || user.uid,
-        createdAt: serverTimestamp(),
-      });
-
-      return { id: orderId, ...orderDoc } as unknown as OrderRecord;
-    });
-
-    // Clear signed-in user's cart after confirmed order creation unless deferred (e.g. WhatsApp action)
-    if (!params.preserveCart) {
-      const cartSnap = await getDocs(collection(db, 'users', user.uid, 'cart'));
-      if (!cartSnap.empty) {
-        const b = writeBatch(db);
-        cartSnap.docs.forEach((d) => b.delete(d.ref));
-        await b.commit();
-      }
-    }
-
-    return createdOrder;
-  } catch (err) {
-    if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new Error(
+      'Secure checkout API (/api/orders/create) returned HTML instead of JSON. Deploy on Vercel with server environment variables configured.'
+    );
   }
+
+  const payload = (await res.json()) as { order?: OrderRecord; error?: string };
+  if (!payload?.order?.publicOrderNumber) {
+    throw new Error(payload?.error || 'Order service did not return a valid order reference.');
+  }
+  return payload.order;
 }
 
 export async function fetchCustomerOrders(uid: string): Promise<OrderRecord[]> {
@@ -2279,6 +2184,30 @@ export async function submitSupportTicket(params: {
   subject: string;
   message: string;
 }): Promise<string> {
+  // Prefer rate-limited server endpoint (/api/support/create); send verified ID token when signed in
+  try {
+    const reqInit: RequestInit = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    };
+    const res = auth.currentUser
+      ? await fetchWithFreshFirebaseToken('/api/support/create', reqInit)
+      : await fetch('/api/support/create', reqInit);
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      const data = (await res.json()) as { ticketId?: string; error?: string; code?: string };
+      if (res.ok && data.ticketId) return data.ticketId;
+      if (res.status !== 404 && res.status !== 503 && data.code !== 'CONFIG_MISSING') {
+        throw new Error(data.error || 'Unable to submit your query.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('Too many') || err.message.includes('already received') || err.message.includes('valid'))) {
+      throw err;
+    }
+  }
+
   const id = generateId('tkt');
   try {
     await setDoc(doc(db, 'supportTickets', id), {
@@ -2286,13 +2215,12 @@ export async function submitSupportTicket(params: {
       customerName: params.customerName.trim().slice(0, 120),
       email: params.email.trim().slice(0, 160),
       phone: params.phone.trim().slice(0, 20),
-      orderNumber: (params.orderNumber || '').trim().toUpperCase().slice(0, 40),
+      ...(params.orderNumber?.trim() ? { orderNumber: params.orderNumber.trim().toUpperCase().slice(0, 40) } : {}),
       category: params.category,
       subject: params.subject.trim().slice(0, 160),
       message: params.message.trim().slice(0, 2500),
       status: 'open',
       adminReply: '',
-      internalNote: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -2633,6 +2561,109 @@ export async function deleteRunwayModelAdmin(id: string, name: string): Promise<
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `runwayModels/${id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Host CMS: Custom "New Runway" Configurations (separate from Default Runway)
+// ---------------------------------------------------------------------------
+export async function fetchPublishedCustomRunwayById(id: string): Promise<CustomRunwayConfig | null> {
+  if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'customRunways', id));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Omit<CustomRunwayConfig, 'id'>;
+    if (data.status !== 'published' || !Array.isArray(data.models) || data.models.length === 0) {
+      return null;
+    }
+    return { id: snap.id, ...data };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAllCustomRunwaysAdmin(): Promise<CustomRunwayConfig[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'customRunways'), limit(40)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomRunwayConfig, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'customRunways');
+  }
+}
+
+export async function saveCustomRunwayAdmin(
+  input: Omit<CustomRunwayConfig, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy'>,
+  existingId?: string
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required.');
+  const id = existingId || generateId('rwy');
+  const payload = {
+    name: String(input.name || 'New Runway').trim().slice(0, 120),
+    description: String(input.description || '').trim().slice(0, 600),
+    status: input.status === 'published' ? 'published' : 'draft',
+    spacing: Math.min(900, Math.max(120, Math.round(Number(input.spacing) || 340))),
+    depth: Math.min(600, Math.max(0, Math.round(Number(input.depth) || 180))),
+    autoplay: Boolean(input.autoplay),
+    models: (input.models || []).slice(0, 20),
+    updatedBy: (user.email || user.uid).slice(0, 160),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (payload.status === 'published' && payload.models.length === 0) {
+    throw new Error('Add at least one runway model before publishing a custom runway.');
+  }
+
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'customRunways', id), payload);
+    } else {
+      await setDoc(doc(db, 'customRunways', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await recordAuditLog({
+      action: existingId ? 'UPDATE_CUSTOM_RUNWAY' : 'CREATE_CUSTOM_RUNWAY',
+      entityType: 'customRunway',
+      entityId: id,
+      summary: `${existingId ? 'Updated' : 'Created'} custom runway "${payload.name}" (${payload.status})`,
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, existingId ? OperationType.UPDATE : OperationType.CREATE, `customRunways/${id}`);
+  }
+}
+
+export async function deleteCustomRunwayAdmin(id: string, name: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'customRunways', id));
+    await recordAuditLog({
+      action: 'DELETE_CUSTOM_RUNWAY',
+      entityType: 'customRunway',
+      entityId: id,
+      summary: `Deleted custom runway "${name}"`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `customRunways/${id}`);
+  }
+}
+
+export async function updateCustomerProfile(
+  uid: string,
+  updates: { fullName: string; phone?: string }
+): Promise<void> {
+  const fullName = updates.fullName.trim().slice(0, 120);
+  const phone = (updates.phone || '').trim().slice(0, 24);
+  if (fullName.length < 1) throw new Error('Full name cannot be empty.');
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      fullName,
+      phone,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
   }
 }
 

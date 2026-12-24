@@ -1,12 +1,15 @@
 import { ArrowRight, Trash2 } from 'lucide-react';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { FreeAlterationBanner } from '../components/FreeAlterationBanner';
 import { BackpackBagIcon } from '../components/Header';
 import { useStore } from '../context/StoreContext';
 import { formatInr } from '../lib/format';
+import { ALTERATION_OPTIONS } from '../types/commerce';
 
 export function CartPage() {
-  const { cart, products, settings, updateCartQuantity, removeFromCart } = useStore();
+  const { cart, products, settings, updateCartQuantity, updateCartAlteration, removeFromCart } = useStore();
+  const [editingAltId, setEditingAltId] = useState<string | null>(null);
 
   useEffect(() => {
     document.title = 'Shopping Bag — FORM & FIT';
@@ -69,8 +72,10 @@ export function CartPage() {
             </Link>
           </div>
         ) : (
-          <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
-            <div className="space-y-4">
+          <div className="mt-8 space-y-6">
+            <FreeAlterationBanner compact />
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
+              <div className="space-y-4">
               {enriched.map((item) => (
                 <div
                   key={item.id}
@@ -151,6 +156,73 @@ export function CartPage() {
                         {formatInr(item.lineTotal)}
                       </p>
                     </div>
+
+                    {/* Per-item Alteration Summary & Quick Edit */}
+                    <div className="border-t border-[rgba(243,237,226,0.08)] pt-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                        <span className="text-[#a69e90]">
+                          {(item.alterationTypes && item.alterationTypes.length > 0) || item.alterationNote ? (
+                            <>
+                              <strong className="text-[#d8c39a]">Alteration:</strong>{' '}
+                              {[...(item.alterationTypes || []), item.alterationNote || '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </>
+                          ) : (
+                            'No alteration requested (free available on eligible items)'
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingAltId((cur) => (cur === item.id ? null : item.id))}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-[11px] uppercase tracking-[0.1em] text-[#d8c39a] hover:underline"
+                        >
+                          {editingAltId === item.id ? 'Done' : 'Edit Alteration'}
+                        </button>
+                      </div>
+                      {editingAltId === item.id && (
+                        <div className="mt-2.5 space-y-2.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {ALTERATION_OPTIONS.map((opt) => {
+                              const current = item.alterationTypes || [];
+                              const active = current.includes(opt);
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => {
+                                    const next = active
+                                      ? current.filter((x) => x !== opt)
+                                      : [...current, opt];
+                                    updateCartAlteration(item.id, next, item.alterationNote || '').catch(() => {});
+                                  }}
+                                  className={`cursor-pointer border px-2.5 py-1 text-[11px] ${
+                                    active
+                                      ? 'border-[#d8c39a] bg-[#d8c39a]/20 text-[#d8c39a]'
+                                      : 'border-[rgba(243,237,226,0.18)] bg-[#141418] text-[#c7c0b3]'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <input
+                            maxLength={400}
+                            defaultValue={item.alterationNote || ''}
+                            placeholder="Optional alteration note..."
+                            onBlur={(e) => {
+                              updateCartAlteration(
+                                item.id,
+                                item.alterationTypes || [],
+                                e.target.value.trim().slice(0, 400)
+                              ).catch(() => {});
+                            }}
+                            className="h-9 w-full border border-[rgba(243,237,226,0.18)] bg-[#141418] px-3 text-[12px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -200,6 +272,7 @@ export function CartPage() {
                 <ArrowRight size={14} />
               </Link>
             </aside>
+            </div>
           </div>
         )}
       </div>

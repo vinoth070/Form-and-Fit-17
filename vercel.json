@@ -1,12 +1,12 @@
 {
   "functions": {
-    "api/storage/*.ts": {
+    "api/**/*.ts": {
       "includeFiles": "{server/**,firebase-applet-config.json}"
     }
   },
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|src/|favicon\\.png|apple-touch-icon\\.png|pwa-.*\\.png|manifest\\.webmanifest|sw\\.js|workbox-.*\\.js|offline\\.html).*)",
+      "source": "/((?!api/|assets/|src/|robots\\.txt|sitemap\\.xml|favicon\\.png|apple-touch-icon\\.png|pwa-.*\\.png|manifest\\.webmanifest|sw\\.js|workbox-.*\\.js|offline\\.html).*)",
       "destination": "/index.html"
     }
   ],

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AboutSection } from './components/AboutSection';
 import { AccessoriesSection } from './components/AccessoriesSection';
 import { AppInstallSection } from './components/AppInstallSection';
@@ -12,57 +12,153 @@ import { FashionDiscoverySection } from './components/FashionDiscoverySection';
 import { FeaturedCollections } from './components/FeaturedCollections';
 import { FloatingActions } from './components/FloatingActions';
 import { Footer } from './components/Footer';
+import { FreeAlterationBanner } from './components/FreeAlterationBanner';
 import { Header } from './components/Header';
 import { HorizontalArrivals } from './components/HorizontalArrivals';
 import { hasIntroPlayedThisSession, IntroOverlay } from './components/IntroOverlay';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PieceDetailModal } from './components/PieceDetailModal';
-import { RunwaySectionHost } from './components/RunwaySectionHost';
 import { ScrollProgressBar } from './components/ScrollProgressBar';
 import { SizeFitGuideModal, type SizeGuideTab } from './components/SizeFitGuideModal';
 import { StoreExperienceSection } from './components/StoreExperienceSection';
 import { TypographicStory } from './components/TypographicStory';
 import { VisitSection } from './components/VisitSection';
+import { WelcomeCustomerBar } from './components/WelcomeCustomerBar';
 import { HomepageCmsProvider, useHomepageCms } from './context/HomepageCmsContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import type { DiscoveryCategory, RunwayPiece } from './data/brand';
 import { fetchActiveAnnouncements } from './lib/firestoreService';
-import { AccountPage } from './pages/AccountPage';
-import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
-import { AdminCmsPage } from './pages/admin/AdminCmsPage';
-import { AdminHomepagePage } from './pages/admin/AdminHomepagePage';
-import { AdminHomepagePreviewPage } from './pages/admin/AdminHomepagePreviewPage';
-import { AdminCustomersPage, AdminInventoryPage } from './pages/admin/AdminInventoryCustomers';
-import { AdminLayout } from './pages/admin/AdminLayout';
-import { AdminAnnouncementsPage, AdminCouponsPage } from './pages/admin/AdminMarketingPages';
-import { AdminOrdersPage } from './pages/admin/AdminOrdersPage';
-import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
-import { AdminPaymentsPage } from './pages/admin/AdminPaymentsPage';
-import { AdminProductEditorPage } from './pages/admin/AdminProductEditorPage';
-import { AdminProductsPage } from './pages/admin/AdminProductsPage';
-import { AdminRunwayPage } from './pages/admin/AdminRunwayPage';
-import { AdminStoragePage } from './pages/admin/AdminStoragePage';
-import { AdminReviewsPage, AdminSupportInboxPage } from './pages/admin/AdminSupportReviews';
-import {
-  AdminAuditLogsPage,
-  AdminSettingsPage,
-  AdminTeamPage,
-} from './pages/admin/AdminTeamSettingsAudit';
-import { CartPage } from './pages/CartPage';
-import { CheckoutPage } from './pages/CheckoutPage';
-import { CollectionsPage } from './pages/CollectionsPage';
-import { HelpPage } from './pages/HelpPage';
-import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
-import { OrderDetailCustomerPage } from './pages/OrderDetailCustomerPage';
-import { PolicyPage } from './pages/PolicyPage';
-import { ProductDetailPage } from './pages/ProductDetailPage';
-import { TrackOrderPage } from './pages/TrackOrderPage';
-import { WishlistPage } from './pages/WishlistPage';
 import type { AnnouncementRecord, HomepageSectionKey } from './types/commerce';
+
+const RunwaySectionHost = lazy(() =>
+  import('./components/RunwaySectionHost').then((m) => ({ default: m.RunwaySectionHost }))
+);
+
+// Lazy-loaded Public Commerce & Account Routes
+const CollectionsPage = lazy(() =>
+  import('./pages/CollectionsPage').then((m) => ({ default: m.CollectionsPage }))
+);
+const ProductDetailPage = lazy(() =>
+  import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))
+);
+const CartPage = lazy(() => import('./pages/CartPage').then((m) => ({ default: m.CartPage })));
+const CheckoutPage = lazy(() =>
+  import('./pages/CheckoutPage').then((m) => ({ default: m.CheckoutPage }))
+);
+const OrderConfirmationPage = lazy(() =>
+  import('./pages/OrderConfirmationPage').then((m) => ({ default: m.OrderConfirmationPage }))
+);
+const OrderDetailCustomerPage = lazy(() =>
+  import('./pages/OrderDetailCustomerPage').then((m) => ({ default: m.OrderDetailCustomerPage }))
+);
+const TrackOrderPage = lazy(() =>
+  import('./pages/TrackOrderPage').then((m) => ({ default: m.TrackOrderPage }))
+);
+const WishlistPage = lazy(() =>
+  import('./pages/WishlistPage').then((m) => ({ default: m.WishlistPage }))
+);
+const HelpPage = lazy(() => import('./pages/HelpPage').then((m) => ({ default: m.HelpPage })));
+const AccountPage = lazy(() =>
+  import('./pages/AccountPage').then((m) => ({ default: m.AccountPage }))
+);
+const PolicyPage = lazy(() =>
+  import('./pages/PolicyPage').then((m) => ({ default: m.PolicyPage }))
+);
+
+// Lazy-loaded Admin Portal Routes (keeps Three.js & Admin CMS out of initial storefront bundle)
+const AdminLayout = lazy(() =>
+  import('./pages/admin/AdminLayout').then((m) => ({ default: m.AdminLayout }))
+);
+const AdminOverviewPage = lazy(() =>
+  import('./pages/admin/AdminOverviewPage').then((m) => ({ default: m.AdminOverviewPage }))
+);
+const AdminProductsPage = lazy(() =>
+  import('./pages/admin/AdminProductsPage').then((m) => ({ default: m.AdminProductsPage }))
+);
+const AdminProductEditorPage = lazy(() =>
+  import('./pages/admin/AdminProductEditorPage').then((m) => ({ default: m.AdminProductEditorPage }))
+);
+const AdminCategoriesPage = lazy(() =>
+  import('./pages/admin/AdminCategoriesPage').then((m) => ({ default: m.AdminCategoriesPage }))
+);
+const AdminOrdersPage = lazy(() =>
+  import('./pages/admin/AdminOrdersPage').then((m) => ({ default: m.AdminOrdersPage }))
+);
+const AdminPaymentsPage = lazy(() =>
+  import('./pages/admin/AdminPaymentsPage').then((m) => ({ default: m.AdminPaymentsPage }))
+);
+const AdminInventoryPage = lazy(() =>
+  import('./pages/admin/AdminInventoryCustomers').then((m) => ({ default: m.AdminInventoryPage }))
+);
+const AdminCustomersPage = lazy(() =>
+  import('./pages/admin/AdminInventoryCustomers').then((m) => ({ default: m.AdminCustomersPage }))
+);
+const AdminCouponsPage = lazy(() =>
+  import('./pages/admin/AdminMarketingPages').then((m) => ({ default: m.AdminCouponsPage }))
+);
+const AdminAnnouncementsPage = lazy(() =>
+  import('./pages/admin/AdminMarketingPages').then((m) => ({ default: m.AdminAnnouncementsPage }))
+);
+const AdminRunwayPage = lazy(() =>
+  import('./pages/admin/AdminRunwayPage').then((m) => ({ default: m.AdminRunwayPage }))
+);
+const AdminHomepagePage = lazy(() =>
+  import('./pages/admin/AdminHomepagePage').then((m) => ({ default: m.AdminHomepagePage }))
+);
+const AdminHomepagePreviewPage = lazy(() =>
+  import('./pages/admin/AdminHomepagePreviewPage').then((m) => ({
+    default: m.AdminHomepagePreviewPage,
+  }))
+);
+const AdminCmsPage = lazy(() =>
+  import('./pages/admin/AdminCmsPage').then((m) => ({ default: m.AdminCmsPage }))
+);
+const AdminStoragePage = lazy(() =>
+  import('./pages/admin/AdminStoragePage').then((m) => ({ default: m.AdminStoragePage }))
+);
+const AdminSupportInboxPage = lazy(() =>
+  import('./pages/admin/AdminSupportReviews').then((m) => ({ default: m.AdminSupportInboxPage }))
+);
+const AdminReviewsPage = lazy(() =>
+  import('./pages/admin/AdminSupportReviews').then((m) => ({ default: m.AdminReviewsPage }))
+);
+const AdminTeamPage = lazy(() =>
+  import('./pages/admin/AdminTeamSettingsAudit').then((m) => ({ default: m.AdminTeamPage }))
+);
+const AdminSettingsPage = lazy(() =>
+  import('./pages/admin/AdminTeamSettingsAudit').then((m) => ({ default: m.AdminSettingsPage }))
+);
+const AdminAuditLogsPage = lazy(() =>
+  import('./pages/admin/AdminTeamSettingsAudit').then((m) => ({ default: m.AdminAuditLogsPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      className="flex min-h-[45vh] items-center justify-center bg-[#080809] px-6 py-16 text-[12px] uppercase tracking-[0.2em] text-[#d8c39a]"
+      role="status"
+      aria-live="polite"
+    >
+      Loading...
+    </div>
+  );
+}
+
+function RunwayRedirectRoute() {
+  const { settings } = useStore();
+  return <Navigate to={settings.runwayEnabled === false ? '/' : '/#runway'} replace />;
+}
 
 function ScrollToTopAndHash() {
   const { pathname, hash } = useLocation();
+  const navigate = useNavigate();
+  const { settings } = useStore();
   useEffect(() => {
+    if (hash === '#runway' && settings.runwayEnabled === false) {
+      navigate('/', { replace: true });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      return;
+    }
     if (hash) {
       const target = document.getElementById(hash.replace('#', ''));
       if (target) {
@@ -71,7 +167,7 @@ function ScrollToTopAndHash() {
       }
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [pathname, hash]);
+  }, [pathname, hash, settings.runwayEnabled, navigate]);
   return null;
 }
 
@@ -157,18 +253,28 @@ export function HomepageSectionsContent({
   onCategoryChange: (cat: DiscoveryCategory) => void;
   onOpenSizeGuide: (tab?: SizeGuideTab) => void;
 }) {
+  const { settings } = useStore();
   const { orderedBodyKeys, isSectionVisible } = useHomepageCms();
 
   const renderSection = (key: HomepageSectionKey) => {
     if (!isSectionVisible(key)) return null;
     switch (key) {
       case 'runway':
+        if (settings.runwayEnabled === false) return null;
         return (
-          <RunwaySectionHost
+          <Suspense
             key={key}
-            onSelectPiece={onSelectPiece}
-            onOpenSizeGuide={() => onOpenSizeGuide('shirts')}
-          />
+            fallback={
+              <div className="flex min-h-[60vh] items-center justify-center bg-[#0b0b0c] text-[12px] uppercase tracking-[0.2em] text-[#d8c39a]">
+                Loading Runway...
+              </div>
+            }
+          >
+            <RunwaySectionHost
+              onSelectPiece={onSelectPiece}
+              onOpenSizeGuide={() => onOpenSizeGuide('shirts')}
+            />
+          </Suspense>
         );
       case 'typographic_story':
         return <TypographicStory key={key} />;
@@ -206,7 +312,14 @@ export function HomepageSectionsContent({
     }
   };
 
-  return <>{orderedBodyKeys.map(renderSection)}</>;
+  return (
+    <>
+      <div className="mx-auto max-w-[1400px] px-4 pt-4 sm:px-8 lg:px-14">
+        <FreeAlterationBanner compact />
+      </div>
+      {orderedBodyKeys.map(renderSection)}
+    </>
+  );
 }
 
 function AppShell() {
@@ -254,11 +367,13 @@ function AppShell() {
       >
         <AnnouncementBar />
         <Header />
+        {isHome && <WelcomeCustomerBar />}
         {introDone && isHome && <ScrollProgressBar />}
 
         <main>
           <ErrorBoundary>
-            <Routes>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
               {/* Preserved Original Homepage Showcase + 3D Runway (Host CMS Controlled) */}
               <Route
                 path="/"
@@ -271,6 +386,9 @@ function AppShell() {
                   />
                 }
               />
+
+              {/* Runway direct route obeys global ON/OFF toggle */}
+              <Route path="/runway" element={<RunwayRedirectRoute />} />
 
               {/* Public Commerce Routes */}
               <Route path="/collections" element={<CollectionsPage />} />
@@ -487,7 +605,8 @@ function AppShell() {
               />
 
               <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+              </Routes>
+            </Suspense>
           </ErrorBoundary>
         </main>
 

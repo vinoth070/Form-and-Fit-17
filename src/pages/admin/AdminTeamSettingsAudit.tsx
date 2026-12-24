@@ -3,10 +3,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { getPublicAppConfig } from '../../lib/envConfig';
 import {
+  fetchAllCustomRunwaysAdmin,
   fetchAuditLogsAdmin,
   fetchInvitationsAdmin,
-  fetchMediaAssetsAdmin,
   fetchStaffRolesAdmin,
+  fetchSupabaseStorageUsage,
   inviteStaffMember,
   revokeInvitation,
   saveStoreSettings,
@@ -14,9 +15,11 @@ import {
   uploadPublicImage,
 } from '../../lib/firestoreService';
 import { formatDateTime } from '../../lib/format';
+import { MAX_APP_STORAGE_BYTES } from '../../lib/storageLimits';
 import type {
   AdminInvitationRecord,
   AuditLogRecord,
+  CustomRunwayConfig,
   StaffRoleRecord,
   StaffRoleType,
 } from '../../types/commerce';
@@ -155,11 +158,19 @@ export function AdminSettingsPage() {
   const [qrUploadPct, setQrUploadPct] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [customRunways, setCustomRunways] = useState<CustomRunwayConfig[]>([]);
   const envConfig = useMemo(() => getPublicAppConfig(), []);
 
   useEffect(() => {
     setForm(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (!isAdminOrOwner) return;
+    fetchAllCustomRunwaysAdmin()
+      .then((list) => setCustomRunways(list.filter((r) => r.status === 'published' && (r.models || []).length > 0)))
+      .catch(() => {});
+  }, [isAdminOrOwner]);
 
   if (!isAdminOrOwner) {
     return <p className="text-[14px] text-rose-200">Only owner/admin accounts can modify store settings.</p>;
@@ -175,14 +186,30 @@ export function AdminSettingsPage() {
     setUploadingQr(true);
     setQrUploadPct(0);
     try {
-      const assets = await fetchMediaAssetsAdmin();
-      const usedBytes = assets.reduce((s, a) => s + (a.fileSizeBytes || 0), 0);
+      let usedBytes = 0;
+      let effectiveQuota = MAX_APP_STORAGE_BYTES;
+      try {
+        const usage = await fetchSupabaseStorageUsage();
+        usedBytes = usage.combinedUsedBytes ?? usage.usedBytes ?? 0;
+        effectiveQuota = Math.min(
+          MAX_APP_STORAGE_BYTES,
+          usage.configuredQuotaBytes && usage.configuredQuotaBytes > 0
+            ? usage.configuredQuotaBytes
+            : MAX_APP_STORAGE_BYTES
+        );
+      } catch {
+        // Server upload route still enforces atomic 700 MiB cap
+        effectiveQuota =
+          form.storageQuotaBytes > 0
+            ? Math.min(MAX_APP_STORAGE_BYTES, form.storageQuotaBytes)
+            : MAX_APP_STORAGE_BYTES;
+      }
       const uploaded = await uploadPublicImage({
         file,
         folder: 'payment-qr',
         ownerId: 'upi-qr',
         onProgress: setQrUploadPct,
-        quotaBytes: form.storageQuotaBytes,
+        quotaBytes: effectiveQuota,
         usedBytes,
         visibility: 'published',
       });
@@ -345,6 +372,63 @@ export function AdminSettingsPage() {
             <input type="checkbox" checked={form.maintenanceMode} onChange={(e) => setForm({ ...form, maintenanceMode: e.target.checked })} className="accent-[#d8c39a]" />
             <span>Maintenance Mode Notice</span>
           </label>
+        </div>
+
+        {/* Website Sections — Global Runway Control */}
+        <div className="grid grid-cols-1 gap-4 border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-6 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <h2 className="m-0 font-display text-[22px] text-[#f3ede2]">Website Sections — Runway Control</h2>
+            <p className="m-0 mt-1 text-[12.5px] text-[#a69e90]">
+              Turn the entire Runway section ON or OFF globally without deleting any runway models, pins, or CMS data.
+            </p>
+          </div>
+          <div className="flex items-center justify-between gap-3 border border-[rgba(243,237,226,0.12)] bg-[#141418] px-4 py-3">
+            <div>
+              <p className="m-0 text-[13px] font-medium text-[#f3ede2]">Runway Section Enabled</p>
+              <p className="m-0 mt-0.5 text-[11px] text-[#a69e90]">
+                {form.runwayEnabled === false ? 'Hidden from navigation and homepage.' : 'Visible on the live storefront.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={form.runwayEnabled !== false}
+              onClick={() => setForm({ ...form, runwayEnabled: form.runwayEnabled === false })}
+              className={`h-8 min-w-[68px] cursor-pointer border px-3 text-[10.5px] font-semibold uppercase tracking-[0.12em] ${
+                form.runwayEnabled !== false
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                  : 'border-[rgba(243,237,226,0.22)] bg-[#0b0b0d] text-[#a69e90]'
+              }`}
+            >
+              {form.runwayEnabled !== false ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          <div>
+            <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Active Runway Source</label>
+            <select
+              value={
+                form.activeRunwayMode === 'custom' && form.activeRunwayId
+                  ? `custom:${form.activeRunwayId}`
+                  : 'default'
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.startsWith('custom:')) {
+                  setForm({ ...form, activeRunwayMode: 'custom', activeRunwayId: val.slice(7) });
+                } else {
+                  setForm({ ...form, activeRunwayMode: 'default', activeRunwayId: '' });
+                }
+              }}
+              className={inputCls}
+            >
+              <option value="default">Default Runway (Original 6-Model Ring)</option>
+              {customRunways.map((rwy) => (
+                <option key={rwy.id} value={`custom:${rwy.id}`}>
+                  Custom: {rwy.name} ({rwy.models.length} models)
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {err && <p className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-[13px] text-rose-200">{err}</p>}

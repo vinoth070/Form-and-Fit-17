@@ -7,12 +7,17 @@ import {
 } from '../../server/firebaseAdmin.js';
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 import { fetchActualSupabasePlanQuota } from '../../server/supabaseQuota.js';
+import {
+  MAX_APP_STORAGE_BYTES,
+  RESERVATION_TTL_MS,
+  RESERVATIONS_COLLECTION,
+} from '../../server/storageLimits.js';
 
 const BUCKET = 'form-fit-media';
 const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB individual file limit
-const ALL_FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other'] as const;
-const ALLOWED_FOLDERS = new Set<string>(ALL_FOLDERS);
+const ALL_FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other', 'trash'] as const;
+const ALLOWED_FOLDERS = new Set<string>(['products', 'payment-qr', 'banners', 'categories', 'other']);
 
 const ALLOWED_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -91,22 +96,54 @@ async function computeCurrentBucketBytes(
   return total;
 }
 
-// Short-TTL in-instance reservation ledger prevents simultaneous batch uploads
-// from slipping past the remaining quota before Supabase finishes committing.
-const RESERVATION_TTL_MS = 2 * 60 * 1000;
-const pendingUploadReservations = new Map<string, { bytes: number; expiresAt: number }>();
-
-function getActiveReservedBytes(): number {
+async function reserveStorageBytesAtomic(
+  reservationId: string,
+  bytes: number,
+  combinedUsedBytes: number,
+  effectiveLimitBytes: number,
+  actorUid: string
+): Promise<{ ok: boolean; reservedBytes: number }> {
+  const db = getAdminFirestore();
   const now = Date.now();
-  let total = 0;
-  for (const [key, entry] of pendingUploadReservations.entries()) {
-    if (entry.expiresAt <= now) {
-      pendingUploadReservations.delete(key);
-    } else {
-      total += entry.bytes;
+  const colRef = db.collection(RESERVATIONS_COLLECTION);
+  const resRef = colRef.doc(reservationId);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(colRef.limit(250));
+    let activeReserved = 0;
+    const expiredRefs: FirebaseFirestore.DocumentReference[] = [];
+    for (const d of snap.docs) {
+      const data = d.data() as { bytes?: number; expiresAtMs?: number };
+      const exp = Number(data.expiresAtMs) || 0;
+      if (exp <= now) {
+        expiredRefs.push(d.ref);
+      } else {
+        activeReserved += Math.max(0, Number(data.bytes) || 0);
+      }
     }
+    for (const ref of expiredRefs) {
+      tx.delete(ref);
+    }
+
+    if (combinedUsedBytes + activeReserved + bytes > effectiveLimitBytes) {
+      return { ok: false, reservedBytes: activeReserved };
+    }
+
+    tx.set(resRef, {
+      bytes,
+      expiresAtMs: now + RESERVATION_TTL_MS,
+      actorUid,
+    });
+    return { ok: true, reservedBytes: activeReserved + bytes };
+  });
+}
+
+async function releaseReservationSafe(reservationId: string): Promise<void> {
+  try {
+    await getAdminFirestore().collection(RESERVATIONS_COLLECTION).doc(reservationId).delete();
+  } catch {
+    // TTL expiration cleans up stale reservations automatically
   }
-  return total;
 }
 
 function isBucketMissingError(message: string): boolean {
@@ -180,7 +217,7 @@ export default async function handler(req: any, res: any) {
   const stem = sanitizeFileStem(body.fileName);
   const fileName = stem ? `${randomUUID()}-${stem}.${extension}` : `${randomUUID()}.${extension}`;
   const path = `${folder}/${fileName}`;
-  const reservationId = `${targetBucket}:${path}`;
+  const reservationId = `${targetBucket}__${folder}__${fileName}`.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 160);
   let reserved = false;
 
   try {
@@ -213,7 +250,7 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // Enforce actual Supabase plan limit (when accessible via Management API) AND any manually configured quota.
+    // Enforce the shared 700 MiB application safety cap AND any stricter provider quota
     const [planQuota, configuredQuotaBytes] = await Promise.all([
       fetchActualSupabasePlanQuota(),
       getConfiguredQuotaBytes(),
@@ -223,69 +260,61 @@ export default async function handler(req: any, res: any) {
         ? planQuota.providerQuotaBytes
         : null;
 
-    let effectiveLimitBytes: number | null = null;
-    let effectiveLimitSource: 'supabase_plan' | 'manual_quota' | null = null;
-    if (actualProviderLimitBytes !== null && configuredQuotaBytes !== null) {
-      if (actualProviderLimitBytes <= configuredQuotaBytes) {
-        effectiveLimitBytes = actualProviderLimitBytes;
-        effectiveLimitSource = 'supabase_plan';
-      } else {
-        effectiveLimitBytes = configuredQuotaBytes;
-        effectiveLimitSource = 'manual_quota';
-      }
-    } else if (actualProviderLimitBytes !== null) {
+    let effectiveLimitBytes = MAX_APP_STORAGE_BYTES;
+    let effectiveLimitSource: 'supabase_plan' | 'app_cap_700mib' | 'manual_quota' = 'app_cap_700mib';
+    if (actualProviderLimitBytes !== null && actualProviderLimitBytes < effectiveLimitBytes) {
       effectiveLimitBytes = actualProviderLimitBytes;
       effectiveLimitSource = 'supabase_plan';
-    } else if (configuredQuotaBytes !== null) {
+    }
+    if (configuredQuotaBytes !== null && configuredQuotaBytes > 0 && configuredQuotaBytes < effectiveLimitBytes) {
       effectiveLimitBytes = configuredQuotaBytes;
       effectiveLimitSource = 'manual_quota';
     }
 
-    let combinedUsedBytes: number | null = null;
-    let remainingBytes: number | null = null;
+    const [publicUsed, privateUsed] = await Promise.all([
+      computeCurrentBucketBytes(supabaseAdmin, BUCKET),
+      privateBucketExists
+        ? computeCurrentBucketBytes(supabaseAdmin, PRIVATE_DRAFT_BUCKET)
+        : Promise.resolve(0),
+    ]);
+    const combinedUsedBytes = publicUsed + privateUsed;
 
-    if (effectiveLimitBytes !== null && Number.isFinite(rawSize) && rawSize > 0) {
-      const [publicUsed, privateUsed] = await Promise.all([
-        computeCurrentBucketBytes(supabaseAdmin, BUCKET),
-        privateBucketExists
-          ? computeCurrentBucketBytes(supabaseAdmin, PRIVATE_DRAFT_BUCKET)
-          : Promise.resolve(0),
-      ]);
-      const reservedBytes = getActiveReservedBytes();
-      combinedUsedBytes = publicUsed + privateUsed;
-      const effectiveUsed = combinedUsedBytes + reservedBytes;
-      remainingBytes = Math.max(0, effectiveLimitBytes - effectiveUsed);
+    const reserveRes = await reserveStorageBytesAtomic(
+      reservationId,
+      rawSize,
+      combinedUsedBytes,
+      effectiveLimitBytes,
+      authResult.admin.uid
+    );
+    const remainingBytes = Math.max(0, effectiveLimitBytes - combinedUsedBytes - reserveRes.reservedBytes);
 
-      if (effectiveUsed + rawSize > effectiveLimitBytes) {
-        const limitLabel =
-          effectiveLimitSource === 'supabase_plan'
-            ? `your actual Supabase ${planQuota.providerPlan || ''} plan storage limit`.replace(/\s+/g, ' ')
-            : 'your manually configured store quota';
-        return res.status(409).json({
-          error: `Upload blocked: this image (${(rawSize / (1024 * 1024)).toFixed(2)} MB) would exceed ${limitLabel} (${(effectiveLimitBytes / (1024 * 1024 * 1024)).toFixed(2)} GB). Remaining available: ${(remainingBytes / (1024 * 1024)).toFixed(2)} MB.`,
-          usedBytes: combinedUsedBytes,
-          combinedUsedBytes,
-          reservedBytes,
-          remainingBytes,
-          configuredQuotaBytes,
-          ...(actualProviderLimitBytes !== null ? { providerQuotaBytes: actualProviderLimitBytes } : {}),
-          enforcedLimitSource: effectiveLimitSource,
-        });
-      }
-
-      pendingUploadReservations.set(reservationId, {
-        bytes: rawSize,
-        expiresAt: Date.now() + RESERVATION_TTL_MS,
+    if (!reserveRes.ok) {
+      const limitLabel =
+        effectiveLimitSource === 'supabase_plan'
+          ? `your Supabase ${planQuota.providerPlan || ''} plan limit`.replace(/\s+/g, ' ')
+          : effectiveLimitSource === 'manual_quota'
+          ? 'your configured Store Settings quota'
+          : 'the 700 MiB application storage safety cap';
+      return res.status(409).json({
+        error: `Upload blocked: this image (${(rawSize / (1024 * 1024)).toFixed(2)} MB) would exceed ${limitLabel} (${(effectiveLimitBytes / (1024 * 1024)).toFixed(0)} MiB). Remaining available: ${(remainingBytes / (1024 * 1024)).toFixed(2)} MB.`,
+        usedBytes: combinedUsedBytes,
+        combinedUsedBytes,
+        reservedBytes: reserveRes.reservedBytes,
+        remainingBytes,
+        maxAppStorageBytes: MAX_APP_STORAGE_BYTES,
+        configuredQuotaBytes,
+        ...(actualProviderLimitBytes !== null ? { providerQuotaBytes: actualProviderLimitBytes } : {}),
+        enforcedLimitSource: effectiveLimitSource,
       });
-      reserved = true;
     }
+    reserved = true;
 
     const { data, error } = await supabaseAdmin.storage
       .from(targetBucket)
       .createSignedUploadUrl(path);
 
     if (error || !data) {
-      if (reserved) pendingUploadReservations.delete(reservationId);
+      if (reserved) await releaseReservationSafe(reservationId);
       const errMsg = error?.message || 'empty response';
       console.error('Supabase createSignedUploadUrl failed:', errMsg);
       if (isPrivateDraft && isBucketMissingError(errMsg)) {
@@ -312,17 +341,19 @@ export default async function handler(req: any, res: any) {
       path,
       storagePath: path,
       fileName,
+      reservationId,
       token: data.token,
       signedUrl: data.signedUrl,
       publicUrl,
       isPrivate: isPrivateDraft,
       maxBytes: MAX_UPLOAD_BYTES,
-      ...(combinedUsedBytes !== null ? { combinedUsedBytes } : {}),
-      ...(remainingBytes !== null ? { remainingBytes: Math.max(0, remainingBytes - rawSize) } : {}),
+      maxAppStorageBytes: MAX_APP_STORAGE_BYTES,
+      combinedUsedBytes,
+      remainingBytes: Math.max(0, remainingBytes),
       ...(configuredQuotaBytes !== null ? { configuredQuotaBytes } : {}),
     });
   } catch (err) {
-    if (reserved) pendingUploadReservations.delete(reservationId);
+    if (reserved) await releaseReservationSafe(reservationId);
     if (isConfigError(err)) {
       return res.status(503).json({ error: err.message });
     }

@@ -6,6 +6,7 @@ import {
   HardDrive,
   Lock,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -13,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
 import {
@@ -21,10 +22,12 @@ import {
   deleteStorageObjectByPath,
   fetchAllAnnouncementsAdmin,
   fetchAllCategoriesAdmin,
+  fetchAllCustomRunwaysAdmin,
   fetchAllHomepageDraftsAdmin,
   fetchAllProductsAdmin,
   fetchAllRunwayModelsAdmin,
   fetchMediaAssetsAdmin,
+  fetchPrivateDraftSignedUrl,
   fetchPublishedHomepageSections,
   fetchSupabaseStorageUsage,
   migrateDraftOnlyProductImageToPrivateAdmin,
@@ -34,9 +37,15 @@ import {
   type SupabaseStorageUsageResponse,
 } from '../../lib/firestoreService';
 import { downloadCsv, formatBytes, formatDateTime, safeTimestampMs } from '../../lib/format';
+import {
+  getStorageWarningLevel,
+  MAX_APP_STORAGE_BYTES,
+  MAX_APP_STORAGE_LABEL,
+} from '../../lib/storageLimits';
 import type {
   AnnouncementRecord,
   CategoryRecord,
+  CustomRunwayConfig,
   HomepageDraftRecord,
   HomepagePublishedRecord,
   HomepageSectionContent,
@@ -52,6 +61,7 @@ const STORAGE_FOLDERS: Array<{ key: StorageFolder; label: string; ownerType: Med
   { key: 'banners', label: 'Banners', ownerType: 'banner' },
   { key: 'categories', label: 'Categories', ownerType: 'category' },
   { key: 'other', label: 'Other', ownerType: 'other' },
+  { key: 'trash', label: 'Trash (Quarantine)', ownerType: 'other' },
 ];
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
@@ -82,7 +92,7 @@ interface MediaReferenceEntry {
 
 function ownerTypeToFolder(ownerType: MediaAssetRecord['ownerType'], storagePath: string): StorageFolder {
   const first = storagePath.split('/')[0];
-  if (first === 'products' || first === 'payment-qr' || first === 'banners' || first === 'categories' || first === 'other') {
+  if (first === 'products' || first === 'payment-qr' || first === 'banners' || first === 'categories' || first === 'other' || first === 'trash') {
     return first;
   }
   switch (ownerType) {
@@ -131,6 +141,7 @@ export function AdminStoragePage() {
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [runwayModels, setRunwayModels] = useState<RunwayModelRecord[]>([]);
+  const [customRunways, setCustomRunways] = useState<CustomRunwayConfig[]>([]);
   const [homepageDrafts, setHomepageDrafts] = useState<HomepageDraftRecord[]>([]);
   const [homepagePublished, setHomepagePublished] = useState<HomepagePublishedRecord[]>([]);
   const [liveUsage, setLiveUsage] = useState<SupabaseStorageUsageResponse | null>(null);
@@ -140,10 +151,14 @@ export function AdminStoragePage() {
   const [q, setQ] = useState('');
   const [bucketFilter, setBucketFilter] = useState<'all' | 'public' | 'private'>('all');
   const [folderFilter, setFolderFilter] = useState<'all' | StorageFolder | 'unused'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'image/jpeg' | 'image/png' | 'image/webp' | 'image/avif'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | '24h' | '7d' | '30d'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'largest' | 'smallest'>('newest');
   const [uploadFolder, setUploadFolder] = useState<StorageFolder>('products');
   const [uploadVisibility, setUploadVisibility] = useState<'draft' | 'published'>('draft');
   const [uploadingPct, setUploadingPct] = useState<number | null>(null);
+  const [lastFailedFile, setLastFailedFile] = useState<File | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [migratingKey, setMigratingKey] = useState<string | null>(null);
   const [migratingAll, setMigratingAll] = useState(false);
@@ -151,18 +166,21 @@ export function AdminStoragePage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
   const [previewRow, setPreviewRow] = useState<DisplayMediaRow | null>(null);
+  const [previewSignedUrl, setPreviewSignedUrl] = useState<string>('');
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   const load = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
     setUsageError(null);
     try {
-      const [a, p, c, anns, rm, hpDrafts, hpPub, usageRes] = await Promise.all([
+      const [a, p, c, anns, rm, cr, hpDrafts, hpPub, usageRes] = await Promise.all([
         fetchMediaAssetsAdmin(),
         fetchAllProductsAdmin(),
         fetchAllCategoriesAdmin(),
         fetchAllAnnouncementsAdmin(),
         fetchAllRunwayModelsAdmin().catch(() => [] as RunwayModelRecord[]),
+        fetchAllCustomRunwaysAdmin().catch(() => [] as CustomRunwayConfig[]),
         fetchAllHomepageDraftsAdmin().catch(() => [] as HomepageDraftRecord[]),
         fetchPublishedHomepageSections().catch(() => [] as HomepagePublishedRecord[]),
         fetchSupabaseStorageUsage().catch((err: unknown) => {
@@ -175,6 +193,7 @@ export function AdminStoragePage() {
       setCategories(c);
       setAnnouncements(anns);
       setRunwayModels(rm);
+      setCustomRunways(cr);
       setHomepageDrafts(hpDrafts);
       setHomepagePublished(hpPub);
       setLiveUsage(usageRes);
@@ -247,8 +266,23 @@ export function AdminStoragePage() {
       seen.forEach((u) => addRef(u, { label: `Homepage (Draft): ${sec.label}`, kind: 'draft_cms' }));
     }
 
+    for (const cr of customRunways) {
+      const kind: MediaReferenceEntry['kind'] = cr.status === 'published' ? 'public_other' : 'draft_cms';
+      const label = `Custom Runway: ${cr.name}`;
+      const seen = new Set<string>();
+      for (const m of cr.models || []) {
+        if (m.modelImageUrl) seen.add(m.modelImageUrl);
+        if (m.modelImageStoragePath) seen.add(m.modelImageStoragePath);
+        for (const p of m.pins || []) {
+          if (p.image) seen.add(p.image);
+          if (p.imageStoragePath) seen.add(p.imageStoragePath);
+        }
+      }
+      seen.forEach((u) => addRef(u, { label, kind }));
+    }
+
     return map;
-  }, [products, categories, announcements, runwayModels, homepageDrafts, homepagePublished, settings.qrImageUrl, settings.qrStoragePath]);
+  }, [products, categories, announcements, runwayModels, customRunways, homepageDrafts, homepagePublished, settings.qrImageUrl, settings.qrStoragePath]);
 
   const getRowRefEntries = useCallback(
     (row: Pick<DisplayMediaRow, 'publicUrl' | 'storagePath'>): MediaReferenceEntry[] => {
@@ -434,6 +468,7 @@ export function AdminStoragePage() {
       banners: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
       categories: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
       other: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
+      trash: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
     };
 
     if (liveUsage) {
@@ -501,29 +536,27 @@ export function AdminStoragePage() {
         ? Number(((combinedUsedBytes / manualQuotaBytes) * 100).toFixed(2))
         : null;
 
-    // Strictest applicable limit for upload enforcement (actual Supabase limit wins when stricter or sole limit).
-    let effectiveLimitBytes: number | null = null;
-    let effectiveLimitSource: 'supabase_plan' | 'manual_quota' | null = null;
-    if (providerQuotaBytes !== null && manualQuotaBytes !== null) {
-      if (providerQuotaBytes <= manualQuotaBytes) {
-        effectiveLimitBytes = providerQuotaBytes;
-        effectiveLimitSource = 'supabase_plan';
-      } else {
-        effectiveLimitBytes = manualQuotaBytes;
-        effectiveLimitSource = 'manual_quota';
-      }
-    } else if (providerQuotaBytes !== null) {
+    // Hard 700 MiB Application Safety Cap (always enforced server-side across both buckets).
+    const appCapBytes = liveUsage?.maxAppStorageBytes ?? MAX_APP_STORAGE_BYTES;
+    const appCapRemainingBytes = Math.max(0, appCapBytes - combinedUsedBytes);
+    const appCapUsagePercent = Number(((combinedUsedBytes / appCapBytes) * 100).toFixed(2));
+    const appCapWarning = getStorageWarningLevel(appCapUsagePercent);
+
+    // Strictest applicable limit for upload enforcement (700 MiB app cap, provider plan, or manual quota).
+    let effectiveLimitBytes: number = appCapBytes;
+    let effectiveLimitSource: 'app_cap' | 'supabase_plan' | 'manual_quota' = 'app_cap';
+    if (providerQuotaBytes !== null && providerQuotaBytes < effectiveLimitBytes) {
       effectiveLimitBytes = providerQuotaBytes;
       effectiveLimitSource = 'supabase_plan';
-    } else if (manualQuotaBytes !== null) {
+    }
+    if (manualQuotaBytes !== null && manualQuotaBytes < effectiveLimitBytes) {
       effectiveLimitBytes = manualQuotaBytes;
       effectiveLimitSource = 'manual_quota';
     }
 
-    const effectiveRemainingBytes =
-      effectiveLimitBytes !== null ? Math.max(0, effectiveLimitBytes - combinedUsedBytes) : null;
-    const unusedCount = rows.filter((r) => getRowRefEntries(r).length === 0).length;
-    const isFull = effectiveLimitBytes !== null && combinedUsedBytes >= effectiveLimitBytes;
+    const effectiveRemainingBytes = Math.max(0, effectiveLimitBytes - combinedUsedBytes);
+    const unusedCount = rows.filter((r) => r.folder !== 'trash' && getRowRefEntries(r).length === 0).length;
+    const isFull = combinedUsedBytes >= effectiveLimitBytes;
 
     let lastUpdatedIso: string | null = liveUsage?.lastUpdated || liveUsage?.generatedAt || null;
     if (!lastUpdatedIso && rows.length > 0) {
@@ -555,6 +588,10 @@ export function AdminStoragePage() {
       manualRemainingBytes,
       manualIsOverQuota,
       manualUsagePercent,
+      appCapBytes,
+      appCapRemainingBytes,
+      appCapUsagePercent,
+      appCapWarning,
       effectiveLimitBytes,
       effectiveLimitSource,
       effectiveRemainingBytes,
@@ -564,17 +601,38 @@ export function AdminStoragePage() {
     };
   }, [liveUsage, rows, settings.storageQuotaBytes, getRowRefEntries]);
 
+  const recentUploads = useMemo(
+    () => [...rows].sort((a, b) => safeTimestampMs(b.timestamp) - safeTimestampMs(a.timestamp)).slice(0, 5),
+    [rows]
+  );
+
+  const largestFiles = useMemo(
+    () => [...rows].sort((a, b) => (b.fileSizeBytes || 0) - (a.fileSizeBytes || 0)).slice(0, 5),
+    [rows]
+  );
+
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
+    const nowMs = Date.now();
+    const dateCutoff =
+      dateFilter === '24h'
+        ? nowMs - 24 * 60 * 60 * 1000
+        : dateFilter === '7d'
+        ? nowMs - 7 * 24 * 60 * 60 * 1000
+        : dateFilter === '30d'
+        ? nowMs - 30 * 24 * 60 * 60 * 1000
+        : 0;
     return rows
       .filter((r) => {
         if (bucketFilter === 'public' && r.isPrivate) return false;
         if (bucketFilter === 'private' && !r.isPrivate) return false;
         if (folderFilter === 'unused') {
-          if (getRowRefEntries(r).length > 0) return false;
+          if (r.folder === 'trash' || getRowRefEntries(r).length > 0) return false;
         } else if (folderFilter !== 'all' && r.folder !== folderFilter) {
           return false;
         }
+        if (typeFilter !== 'all' && r.mimeType.toLowerCase() !== typeFilter) return false;
+        if (dateCutoff > 0 && safeTimestampMs(r.timestamp) < dateCutoff) return false;
         if (!term) return true;
         return `${r.fileName} ${r.bucket} ${r.folder} ${r.mimeType} ${r.storagePath} ${r.uploadedBy}`
           .toLowerCase()
@@ -585,60 +643,84 @@ export function AdminStoragePage() {
         if (sortBy === 'smallest') return (a.fileSizeBytes || 0) - (b.fileSizeBytes || 0);
         return safeTimestampMs(b.timestamp) - safeTimestampMs(a.timestamp);
       });
-  }, [rows, q, bucketFilter, folderFilter, sortBy, getRowRefEntries]);
+  }, [rows, q, bucketFilter, folderFilter, typeFilter, dateFilter, sortBy, getRowRefEntries]);
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const runUploadFile = async (file: File) => {
     setError(null);
     setNotice(null);
+    setLastFailedFile(null);
 
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
       setError('Unsupported file type. Only JPEG, PNG, WEBP, and AVIF images are allowed.');
-      e.target.value = '';
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
       setError(`File "${file.name}" is ${formatBytes(file.size)}, which exceeds the 10 MB individual file limit.`);
-      e.target.value = '';
       return;
     }
-    if (stats.effectiveLimitBytes !== null && stats.combinedUsedBytes + file.size > stats.effectiveLimitBytes) {
-      const avail = formatBytes(stats.effectiveRemainingBytes ?? 0);
+    if (stats.combinedUsedBytes + file.size > stats.effectiveLimitBytes) {
+      const avail = formatBytes(stats.effectiveRemainingBytes);
       const limitLabel =
         stats.effectiveLimitSource === 'supabase_plan'
           ? `your actual Supabase ${liveUsage?.providerPlan || ''} plan storage limit`.replace(/\s+/g, ' ')
-          : 'your manually configured store quota';
+          : stats.effectiveLimitSource === 'manual_quota'
+          ? 'your manually configured store quota'
+          : `the ${MAX_APP_STORAGE_LABEL} application storage cap`;
       setError(
-        `Upload blocked: "${file.name}" (${formatBytes(file.size)}) exceeds ${limitLabel} (${avail} remaining of ${formatBytes(stats.effectiveLimitBytes)}). Delete unused files to free space.`
+        `Upload blocked: "${file.name}" (${formatBytes(file.size)}) exceeds ${limitLabel} (${avail} remaining of ${formatBytes(stats.effectiveLimitBytes)}). Move unused files to trash or delete them permanently to free space.`
       );
-      e.target.value = '';
       return;
     }
 
+    const ctrl = new AbortController();
+    uploadAbortRef.current = ctrl;
     setUploadingPct(0);
     try {
       const uploaded = await uploadPublicImage({
         file,
-        folder: uploadFolder,
-        ownerId: uploadFolder,
+        folder: uploadFolder === 'trash' ? 'other' : uploadFolder,
+        ownerId: uploadFolder === 'trash' ? 'other' : uploadFolder,
         visibility: effectiveUploadVisibility,
         onProgress: setUploadingPct,
-        quotaBytes: stats.effectiveLimitBytes || 0,
+        quotaBytes: stats.effectiveLimitBytes,
         usedBytes: stats.combinedUsedBytes,
+        signal: ctrl.signal,
       });
       setNotice(`Uploaded "${file.name}" to ${uploaded.bucket}/${uploaded.storagePath}. Refreshing live storage stats...`);
       await load(true);
       setNotice(`Uploaded "${file.name}" to ${uploaded.bucket}/${uploaded.storagePath}. Live storage usage refreshed.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed.');
+      const aborted = ctrl.signal.aborted;
+      setLastFailedFile(aborted ? null : file);
+      setError(aborted ? 'Upload cancelled.' : err instanceof Error ? err.message : 'Upload failed.');
     } finally {
+      uploadAbortRef.current = null;
       setUploadingPct(null);
-      e.target.value = '';
     }
   };
 
-  const handleDelete = async (row: DisplayMediaRow) => {
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await runUploadFile(file);
+  };
+
+  const openPreviewModal = async (row: DisplayMediaRow) => {
+    setPreviewRow(row);
+    setPreviewSignedUrl(row.publicUrl || '');
+    if (row.isPrivate && !row.publicUrl && row.storagePath) {
+      setPreviewLoading(true);
+      try {
+        const signed = await fetchPrivateDraftSignedUrl(row.storagePath, row.bucket);
+        setPreviewSignedUrl(signed || '');
+      } finally {
+        setPreviewLoading(false);
+      }
+    }
+  };
+
+  const handleDelete = async (row: DisplayMediaRow, mode: 'trash' | 'restore' | 'permanent' = 'permanent') => {
     setError(null);
     setNotice(null);
     setDeletingKey(row.key);
@@ -654,18 +736,19 @@ export function AdminStoragePage() {
         mimeType: row.mimeType,
         uploadedBy: row.uploadedBy,
       };
-      if (row.assetId) {
+      if (mode === 'permanent' && row.assetId) {
         await deleteMediaAssetSafely(assetPayload);
       } else {
-        await deleteStorageObjectByPath(row.storagePath, row.publicUrl, row.bucket);
+        await deleteStorageObjectByPath(row.storagePath, row.publicUrl, row.bucket, mode);
       }
       setPendingDeleteKey(null);
-      setNotice(`Deleted "${row.fileName}" from ${row.bucket}. Refreshing live storage stats...`);
+      const verb = mode === 'trash' ? 'Moved to trash:' : mode === 'restore' ? 'Restored:' : 'Deleted permanently:';
+      setNotice(`${verb} "${row.fileName}". Refreshing live storage stats...`);
       await load(true);
-      setNotice(`Deleted "${row.fileName}" from ${row.bucket}. Live storage usage refreshed.`);
+      setNotice(`${verb} "${row.fileName}". Live storage usage refreshed.`);
     } catch (err) {
       setPendingDeleteKey(null);
-      setError(err instanceof Error ? err.message : 'Storage deletion failed. Please retry.');
+      setError(err instanceof Error ? err.message : 'Storage operation failed. Please retry.');
     } finally {
       setDeletingKey(null);
     }
@@ -723,11 +806,9 @@ export function AdminStoragePage() {
     }
   };
 
-  const primaryUsagePercent = stats.providerUsagePercent;
+  const primaryUsagePercent = stats.appCapUsagePercent;
   const progressBarColor =
-    primaryUsagePercent === null
-      ? 'bg-[#d8c39a]'
-      : primaryUsagePercent >= 100
+    primaryUsagePercent >= 100
       ? 'bg-rose-500'
       : primaryUsagePercent >= 90
       ? 'bg-rose-400'
@@ -787,37 +868,37 @@ export function AdminStoragePage() {
         </div>
       </div>
 
-      {/* Capacity Threshold Warnings (Actual Supabase Plan Limit) */}
-      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 100 && (
+      {/* Application Safety Cap Threshold Warnings (700 MiB) */}
+      {stats.appCapWarning === 'full' && (
         <div role="alert" className="flex items-start gap-2.5 border border-rose-500/50 bg-rose-500/12 px-4 py-3 text-[13px] text-rose-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <span>
-            <strong>Actual Supabase storage limit reached (100%).</strong> Combined usage across both buckets has reached your {liveUsage?.providerPlan || ''} plan allowance. New uploads are blocked until unused files are deleted.
+            <strong>Application storage cap reached (100% of {MAX_APP_STORAGE_LABEL}).</strong> New uploads are blocked until unused files are deleted permanently to free space.
           </span>
         </div>
       )}
-      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 90 && stats.providerUsagePercent < 100 && (
+      {stats.appCapWarning === 'critical' && (
         <div role="alert" className="flex items-start gap-2.5 border border-rose-400/45 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <span>
-            <strong>Critical storage warning ({stats.providerUsagePercent.toFixed(1)}% of actual Supabase plan limit).</strong> Only {formatBytes(stats.providerRemainingBytes || 0)} remaining.
+            <strong>Critical storage warning ({stats.appCapUsagePercent.toFixed(1)}% of {MAX_APP_STORAGE_LABEL} cap).</strong> Only {formatBytes(stats.appCapRemainingBytes)} remaining before uploads are blocked.
           </span>
         </div>
       )}
-      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 80 && stats.providerUsagePercent < 90 && (
+      {stats.appCapWarning === 'warn' && (
         <div role="alert" className="flex items-start gap-2.5 border border-amber-400/45 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <span>
-            <strong>Storage warning ({stats.providerUsagePercent.toFixed(1)}% of actual Supabase plan limit).</strong> Consider deleting unused files to free space.
+            <strong>Storage warning ({stats.appCapUsagePercent.toFixed(1)}% of {MAX_APP_STORAGE_LABEL} cap).</strong> Consider moving unused images to trash and deleting them permanently.
           </span>
         </div>
       )}
-      {/* Separate warning if the manually configured store quota (not Supabase plan) is hit */}
-      {stats.providerUsagePercent === null && stats.manualUsagePercent !== null && stats.manualUsagePercent >= 100 && (
-        <div role="alert" className="flex items-start gap-2.5 border border-amber-400/50 bg-amber-400/12 px-4 py-3 text-[13px] text-amber-100">
+      {/* Separate warning if actual Supabase plan quota is reached */}
+      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 90 && (
+        <div role="alert" className="flex items-start gap-2.5 border border-rose-500/50 bg-rose-500/12 px-4 py-3 text-[13px] text-rose-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
           <span>
-            <strong>Manually Configured Store Quota reached (100%).</strong> Uploads are blocked by your manually set Store Settings limit (this is NOT your Supabase plan capacity).
+            <strong>Actual Supabase plan limit alert ({stats.providerUsagePercent.toFixed(1)}%).</strong> {formatBytes(stats.providerRemainingBytes || 0)} remaining on your {liveUsage?.providerPlan || ''} plan.
           </span>
         </div>
       )}
@@ -860,19 +941,17 @@ export function AdminStoragePage() {
             </div>
           </div>
 
-          {/* Primary Metrics — Strictly Actual Supabase Plan Capacity (NEVER manual 5 GB quota) */}
+          {/* Primary Metrics — Hard 700 MiB Application Cap vs Actual Supabase Plan Limit */}
           <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div>
               <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
-                Actual Supabase Storage Limit
+                Maximum Application Storage
               </p>
-              <p className={`m-0 mt-1 text-[17px] font-semibold tabular-nums ${stats.providerQuotaBytes !== null ? 'text-[#f3ede2]' : 'text-amber-200'}`}>
-                {stats.providerQuotaBytes !== null ? formatBytes(stats.providerQuotaBytes) : 'Not Available'}
+              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
+                {MAX_APP_STORAGE_LABEL}
               </p>
-              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
-                {stats.providerQuotaBytes !== null
-                  ? formatMbAndGb(stats.providerQuotaBytes)
-                  : 'Billing plan not accessible'}
+              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b]">
+                Enforced safety cap (both buckets)
               </p>
             </div>
             <div>
@@ -888,27 +967,21 @@ export function AdminStoragePage() {
             </div>
             <div>
               <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
-                Actual Remaining Storage
+                Remaining (vs {MAX_APP_STORAGE_LABEL})
               </p>
-              <p className={`m-0 mt-1 text-[17px] font-semibold tabular-nums ${stats.providerIsOverQuota ? 'text-rose-300' : stats.providerRemainingBytes !== null ? 'text-[#f3ede2]' : 'text-[#a69e90]'}`}>
-                {stats.providerIsOverQuota
-                  ? 'Over Limit'
-                  : stats.providerRemainingBytes !== null
-                  ? formatBytes(stats.providerRemainingBytes)
-                  : 'Not Available'}
+              <p className={`m-0 mt-1 text-[17px] font-semibold tabular-nums ${stats.appCapRemainingBytes <= 0 ? 'text-rose-300' : 'text-[#f3ede2]'}`}>
+                {formatBytes(stats.appCapRemainingBytes)}
               </p>
               <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
-                {stats.providerRemainingBytes !== null && !stats.providerIsOverQuota
-                  ? formatMbAndGb(stats.providerRemainingBytes)
-                  : 'Requires actual Supabase limit'}
+                {formatMbAndGb(stats.appCapRemainingBytes)}
               </p>
             </div>
             <div>
               <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
-                Actual Usage %
+                Usage % ({MAX_APP_STORAGE_LABEL})
               </p>
               <p className="m-0 mt-1 text-[17px] font-semibold text-[#d8c39a] tabular-nums">
-                {stats.providerUsagePercent !== null ? `${stats.providerUsagePercent.toFixed(1)}%` : '—'}
+                {stats.appCapUsagePercent.toFixed(1)}%
               </p>
               <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
                 {stats.combinedFileCount} file{stats.combinedFileCount === 1 ? '' : 's'} · {stats.unusedCount} unused
@@ -916,26 +989,30 @@ export function AdminStoragePage() {
             </div>
           </div>
 
-          {/* Visual Progress Bar — strictly tracks Actual Supabase Storage Limit */}
+          {/* Visual Progress Bar — strictly tracks 700 MiB Application Safety Cap */}
           <div className="mt-4">
             <div
               className="h-2 w-full overflow-hidden bg-[#1a1a1f]"
               role="progressbar"
-              aria-valuenow={primaryUsagePercent ?? 0}
+              aria-valuenow={primaryUsagePercent}
               aria-valuemin={0}
               aria-valuemax={100}
             >
               <div
                 className={`h-full transition-all duration-300 ${progressBarColor}`}
                 style={{
-                  width: primaryUsagePercent !== null ? `${Math.min(100, Math.max(0, primaryUsagePercent))}%` : '0%',
+                  width: `${Math.min(100, Math.max(0, primaryUsagePercent))}%`,
                 }}
               />
             </div>
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7f786b]">
               <span>
-                {liveUsage?.providerQuotaNote ||
-                  'Actual Supabase Storage Limit: Not Available. Standard Storage keys cannot read organization billing plans. Add server-only SUPABASE_MANAGEMENT_ACCESS_TOKEN or check Supabase Dashboard → Organization Billing.'}
+                Actual Supabase Plan Limit:{' '}
+                <strong className={stats.providerQuotaBytes !== null ? 'text-emerald-300' : 'text-amber-200'}>
+                  {stats.providerQuotaBytes !== null
+                    ? `${formatBytes(stats.providerQuotaBytes)} (${liveUsage?.providerPlan || 'Active'})`
+                    : 'Not Available (billing API not exposed to Storage keys)'}
+                </strong>
               </span>
               <span className="shrink-0 text-[#a69e90]">
                 Last updated: {stats.lastUpdatedIso ? formatDateTime(stats.lastUpdatedIso) : '—'}
@@ -1115,9 +1192,27 @@ export function AdminStoragePage() {
               />
             </label>
             {uploadingPct !== null && (
-              <div className="h-1.5 w-full overflow-hidden bg-[#1a1a1f]">
-                <div className="h-full bg-[#d8c39a] transition-all" style={{ width: `${uploadingPct}%` }} />
+              <div className="space-y-1.5">
+                <div className="h-1.5 w-full overflow-hidden bg-[#1a1a1f]">
+                  <div className="h-full bg-[#d8c39a] transition-all" style={{ width: `${uploadingPct}%` }} />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => uploadAbortRef.current?.abort()}
+                  className="w-full cursor-pointer border border-rose-500/40 bg-transparent py-1 text-[10px] uppercase tracking-[0.12em] text-rose-200 hover:bg-rose-500/10"
+                >
+                  Cancel Upload
+                </button>
               </div>
+            )}
+            {lastFailedFile && uploadingPct === null && (
+              <button
+                type="button"
+                onClick={() => runUploadFile(lastFailedFile)}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 border border-amber-400/50 bg-amber-400/10 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-amber-200"
+              >
+                <RotateCcw size={12} /> Retry &ldquo;{lastFailedFile.name.slice(0, 18)}&rdquo;
+              </button>
             )}
           </div>
           <dl className="m-0 mt-4 space-y-1 border-t border-[rgba(243,237,226,0.08)] pt-3 text-[11.5px] tabular-nums">
@@ -1233,6 +1328,54 @@ export function AdminStoragePage() {
         })}
       </div>
 
+      {/* Quick Panels: Recent Uploads & Largest Files */}
+      {rows.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-4">
+            <h2 className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
+              Recent Uploads
+            </h2>
+            <ul className="m-0 mt-2.5 list-none divide-y divide-[rgba(243,237,226,0.06)] p-0 text-[12px]">
+              {recentUploads.map((r) => (
+                <li key={`recent-${r.key}`} className="flex items-center justify-between gap-3 py-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openPreviewModal(r)}
+                    className="min-w-0 truncate cursor-pointer border-0 bg-transparent p-0 text-left text-[#f3ede2] hover:text-[#d8c39a]"
+                  >
+                    {r.fileName}
+                  </button>
+                  <span className="shrink-0 text-[11px] text-[#a69e90] tabular-nums">
+                    {formatBytes(r.fileSizeBytes)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-4">
+            <h2 className="m-0 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
+              Largest Files
+            </h2>
+            <ul className="m-0 mt-2.5 list-none divide-y divide-[rgba(243,237,226,0.06)] p-0 text-[12px]">
+              {largestFiles.map((r) => (
+                <li key={`largest-${r.key}`} className="flex items-center justify-between gap-3 py-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openPreviewModal(r)}
+                    className="min-w-0 truncate cursor-pointer border-0 bg-transparent p-0 text-left text-[#f3ede2] hover:text-[#d8c39a]"
+                  >
+                    {r.fileName}
+                  </button>
+                  <span className="shrink-0 text-[11px] font-semibold text-[#d8c39a] tabular-nums">
+                    {formatBytes(r.fileSizeBytes)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {/* Filters */}
       <div className="flex flex-wrap gap-3">
         <div className="relative min-w-[220px] flex-1 max-w-md">
@@ -1267,6 +1410,29 @@ export function AdminStoragePage() {
             </option>
           ))}
           <option value="unused">Unused Only ({stats.unusedCount})</option>
+        </select>
+        <select
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+          className="h-10 border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] px-3 text-[12px] text-[#f3ede2]"
+          aria-label="Filter by file type"
+        >
+          <option value="all">All Types</option>
+          <option value="image/jpeg">JPEG</option>
+          <option value="image/png">PNG</option>
+          <option value="image/webp">WEBP</option>
+          <option value="image/avif">AVIF</option>
+        </select>
+        <select
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
+          className="h-10 border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] px-3 text-[12px] text-[#f3ede2]"
+          aria-label="Filter by upload date"
+        >
+          <option value="all">Any Time</option>
+          <option value="24h">Last 24 Hours</option>
+          <option value="7d">Last 7 Days</option>
+          <option value="30d">Last 30 Days</option>
         </select>
         <select
           value={sortBy}
@@ -1330,7 +1496,7 @@ export function AdminStoragePage() {
                         {r.publicUrl ? (
                           <button
                             type="button"
-                            onClick={() => setPreviewRow(r)}
+                            onClick={() => openPreviewModal(r)}
                             className="shrink-0 cursor-pointer border-0 bg-transparent p-0"
                             title="Preview image"
                           >
@@ -1342,22 +1508,23 @@ export function AdminStoragePage() {
                             />
                           </button>
                         ) : (
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center bg-[#1a1a1f] text-[10px] text-[#7f786b]">
+                          <button
+                            type="button"
+                            onClick={() => openPreviewModal(r)}
+                            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center border-0 bg-[#1a1a1f] text-[10px] text-[#d8c39a] hover:ring-1 hover:ring-[#d8c39a]"
+                            title={r.isPrivate ? 'Load signed preview' : 'Preview'}
+                          >
                             {r.isPrivate ? <Lock size={13} /> : 'FILE'}
-                          </div>
+                          </button>
                         )}
                         <div className="min-w-0">
-                          {r.publicUrl ? (
-                            <button
-                              type="button"
-                              onClick={() => setPreviewRow(r)}
-                              className="block cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[#f3ede2] hover:text-[#d8c39a]"
-                            >
-                              {r.fileName}
-                            </button>
-                          ) : (
-                            <span className="block truncate text-[#f3ede2]">{r.fileName}</span>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => openPreviewModal(r)}
+                            className="block cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[#f3ede2] hover:text-[#d8c39a]"
+                          >
+                            {r.fileName}
+                          </button>
                           <span className="block truncate text-[11px] text-[#7f786b]">{r.storagePath}</span>
                         </div>
                       </div>
@@ -1393,15 +1560,35 @@ export function AdminStoragePage() {
                               In use by: {refs.join(', ')}
                             </span>
                           )}
-                          <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                            {r.folder === 'trash' ? (
+                              <button
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => handleDelete(r, 'restore')}
+                                className="inline-flex cursor-pointer items-center gap-1 border border-emerald-400/60 bg-emerald-500/15 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-emerald-200 disabled:opacity-40"
+                              >
+                                <RotateCcw size={10} /> Restore
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isDeleting || refs.length > 0}
+                                onClick={() => handleDelete(r, 'trash')}
+                                className="cursor-pointer border border-amber-400/60 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-amber-200 disabled:cursor-not-allowed disabled:opacity-40"
+                                title={refs.length > 0 ? 'Unlink before moving to trash' : 'Move to trash quarantine'}
+                              >
+                                {isDeleting ? '...' : 'Trash'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={isDeleting || refs.length > 0}
-                              onClick={() => handleDelete(r)}
+                              onClick={() => handleDelete(r, 'permanent')}
                               className="cursor-pointer border border-rose-400 bg-rose-500/20 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-rose-200 hover:bg-rose-500/30 disabled:cursor-not-allowed disabled:opacity-40"
-                              title={refs.length > 0 ? 'Unlink before deleting' : 'Confirm delete'}
+                              title={refs.length > 0 ? 'Unlink before deleting' : 'Delete permanently'}
                             >
-                              {isDeleting ? 'Deleting...' : refs.length > 0 ? 'In Use' : 'Confirm'}
+                              {isDeleting ? 'Deleting...' : refs.length > 0 ? 'In Use' : 'Delete'}
                             </button>
                             <button
                               type="button"
@@ -1414,14 +1601,27 @@ export function AdminStoragePage() {
                           </div>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setPendingDeleteKey(r.key)}
-                          className="cursor-pointer border border-[rgba(243,237,226,0.18)] bg-transparent p-1.5 text-[#a69e90] hover:border-rose-400 hover:text-rose-300"
-                          title={refs.length > 0 ? 'Referenced — unlink before deleting' : 'Delete'}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {r.folder === 'trash' && (
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => handleDelete(r, 'restore')}
+                              className="cursor-pointer border border-emerald-500/40 bg-transparent p-1.5 text-emerald-300 hover:bg-emerald-500/15"
+                              title="Restore from trash"
+                            >
+                              <RotateCcw size={13} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteKey(r.key)}
+                            className="cursor-pointer border border-[rgba(243,237,226,0.18)] bg-transparent p-1.5 text-[#a69e90] hover:border-rose-400 hover:text-rose-300"
+                            title={refs.length > 0 ? 'Referenced — unlink before deleting' : 'Trash / Delete'}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -1465,9 +1665,11 @@ export function AdminStoragePage() {
               </button>
             </div>
             <div className="mt-4 flex max-h-[65vh] items-center justify-center bg-[#080809] p-2">
-              {previewRow.publicUrl ? (
+              {previewLoading ? (
+                <p className="text-[13px] text-[#d8c39a]">Generating signed preview...</p>
+              ) : previewSignedUrl ? (
                 <img
-                  src={previewRow.publicUrl}
+                  src={previewSignedUrl}
                   alt={previewRow.fileName}
                   referrerPolicy="no-referrer"
                   className="max-h-[60vh] w-auto max-w-full object-contain"
@@ -1482,9 +1684,9 @@ export function AdminStoragePage() {
                   ? `Linked to: ${getRowRefs(previewRow).join(', ')}`
                   : 'Status: Unused'}
               </span>
-              {previewRow.publicUrl && (
+              {previewSignedUrl && (
                 <a
-                  href={previewRow.publicUrl}
+                  href={previewSignedUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-[#d8c39a] hover:underline"

@@ -1,10 +1,11 @@
 import { Heart, MapPin, Menu, Shield, User, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useHomepageCms } from '../context/HomepageCmsContext';
 import { useStore } from '../context/StoreContext';
 import { BRAND } from '../data/brand';
 import { fetchVisibleNavigationItems } from '../lib/firestoreService';
+import { buildWhatsAppLink } from '../lib/format';
 import { BagDrawer } from './BagDrawer';
 
 interface HeaderNavItem {
@@ -81,7 +82,7 @@ export function InstagramGlyph({ size = 16 }: { size?: number }) {
 }
 
 export function Header() {
-  const { cartCount, wishlistCount, user, isAnyStaff } = useStore();
+  const { cartCount, wishlistCount, user, isAnyStaff, settings } = useStore();
   const { getSectionContent } = useHomepageCms();
   const headerCms = getSectionContent('header');
   const brandName = headerCms?.heading || BRAND.name;
@@ -95,14 +96,43 @@ export function Header() {
   const [bagOpen, setBagOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [activeHref, setActiveHref] = useState('#runway');
-  const [navItems, setNavItems] = useState<HeaderNavItem[]>(DEFAULT_NAV_ITEMS);
+  const [rawNavItems, setRawNavItems] = useState<HeaderNavItem[]>(DEFAULT_NAV_ITEMS);
+
+  const navItems = useMemo(() => {
+    if (settings.runwayEnabled !== false) return rawNavItems;
+    return rawNavItems.filter(
+      (item) =>
+        item.href !== '#runway' &&
+        item.to !== '/#runway' &&
+        item.to !== '/runway' &&
+        item.label.trim().toLowerCase() !== 'runway'
+    );
+  }, [rawNavItems, settings.runwayEnabled]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname, location.hash]);
 
   useEffect(() => {
     let active = true;
     fetchVisibleNavigationItems()
       .then((list) => {
         if (!active || list.length === 0) return;
-        setNavItems(
+        setRawNavItems(
           list.map((item) => ({
             label: item.label,
             href: item.href,
@@ -215,24 +245,18 @@ export function Header() {
 
         <div className="header-actions" aria-label="Shopping and account links">
           <Link
-            to="/wishlist"
-            data-wishlist-target
-            className="header-icon-link relative"
-            aria-label={`Wishlist (${wishlistCount})`}
-            title="Wishlist"
+            to="/account"
+            className="header-icon-link border-[rgba(216,195,154,0.45)] text-[#f3ede2] hover:border-[#d8c39a] hover:text-[#d8c39a]"
+            aria-label={user ? 'My Account' : 'Sign In'}
+            title={user ? 'Account' : 'Sign In'}
           >
-            <Heart size={16} strokeWidth={1.7} />
-            {wishlistCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#d8c39a] px-1 text-[9px] font-bold text-[#0b0b0c] tabular-nums">
-                {wishlistCount}
-              </span>
-            )}
+            <User size={16} strokeWidth={1.75} />
           </Link>
           <button
             type="button"
             data-bag-target
             onClick={() => setBagOpen(true)}
-            className="header-icon-link relative cursor-pointer"
+            className="header-icon-link relative cursor-pointer border-[rgba(216,195,154,0.45)] text-[#f3ede2] hover:border-[#d8c39a] hover:text-[#d8c39a]"
             aria-label={`Bag (${cartCount})`}
             title="Bag"
           >
@@ -244,17 +268,23 @@ export function Header() {
             )}
           </button>
           <Link
-            to="/account"
-            className="header-icon-link"
-            aria-label={user ? 'My Account' : 'Sign In'}
-            title={user ? 'Account' : 'Sign In'}
+            to="/wishlist"
+            data-wishlist-target
+            className="header-icon-link relative max-[749px]:hidden"
+            aria-label={`Wishlist (${wishlistCount})`}
+            title="Wishlist"
           >
-            <User size={16} strokeWidth={1.7} />
+            <Heart size={16} strokeWidth={1.7} />
+            {wishlistCount > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#d8c39a] px-1 text-[9px] font-bold text-[#0b0b0c] tabular-nums">
+                {wishlistCount}
+              </span>
+            )}
           </Link>
           {isAnyStaff && (
             <Link
               to="/admin"
-              className="header-icon-link border-[#d8c39a]/50 text-[#d8c39a]"
+              className="header-icon-link border-[#d8c39a]/50 text-[#d8c39a] max-[749px]:hidden"
               aria-label="Admin Dashboard"
               title="Admin Dashboard"
             >
@@ -276,82 +306,138 @@ export function Header() {
 
       {menuOpen && (
         <div
-          className="fixed inset-x-0 top-[68px] z-[60] max-h-[calc(100svh-68px)] overflow-y-auto border-b border-[rgba(243,237,226,0.14)] bg-[#0b0b0c] px-5 py-5 min-[1100px]:hidden"
+          className="fixed inset-0 z-[120] flex min-[1100px]:hidden"
           role="dialog"
+          aria-modal="true"
           aria-label="Mobile navigation"
         >
-          <nav className="flex flex-col">
-            {navItems.map((item) => (
-              <Link
-                key={item.href + item.label}
-                to={item.to}
+          <aside className="flex h-[100dvh] w-[72vw] max-w-[340px] shrink-0 flex-col border-r border-[rgba(216,195,154,0.22)] bg-[#0b0b0c] pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[rgba(243,237,226,0.12)] px-5 pb-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={brandLogoUrl}
+                  alt={brandName}
+                  width={34}
+                  height={34}
+                  referrerPolicy="no-referrer"
+                  className="h-8 w-8 shrink-0 rounded-full object-cover"
+                />
+                <div className="min-w-0">
+                  <p className="m-0 truncate font-display text-[17px] tracking-[0.06em] text-[#f3ede2]">
+                    {brandName}
+                  </p>
+                  <p className="m-0 truncate text-[9px] uppercase tracking-[0.2em] text-[#d8c39a]">
+                    {brandDescriptor}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
                 onClick={() => setMenuOpen(false)}
-                className="flex min-h-[44px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium tracking-[0.05em] text-[#f3ede2] last:border-b-0 hover:text-[#d8c39a]"
+                aria-label="Close navigation menu"
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center border border-[rgba(243,237,226,0.2)] bg-transparent text-[#f3ede2] hover:border-[#d8c39a] hover:text-[#d8c39a]"
               >
-                <span>{item.label}</span>
-              </Link>
-            ))}
-            <Link
-              to="/cart"
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-[44px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#d8c39a]"
-            >
-              <span>Bag ({cartCount})</span>
-            </Link>
-            <Link
-              to="/wishlist"
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-[44px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#f3ede2]"
-            >
-              <span>Wishlist ({wishlistCount})</span>
-            </Link>
-            <Link
-              to="/account"
-              onClick={() => setMenuOpen(false)}
-              className="flex min-h-[44px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#f3ede2]"
-            >
-              <span>{user ? 'My Account & Orders' : 'Sign In / Create Account'}</span>
-            </Link>
-            {isAnyStaff && (
-              <Link
-                to="/admin"
-                onClick={() => setMenuOpen(false)}
-                className="flex min-h-[44px] items-center justify-between text-[14px] font-semibold text-[#d8c39a]"
-              >
-                <span>Admin Console</span>
-              </Link>
-            )}
-          </nav>
+                <X size={18} strokeWidth={1.6} />
+              </button>
+            </div>
 
-          <div className="mt-5 flex items-center gap-3 border-t border-[rgba(243,237,226,0.12)] pt-4">
-            <a
-              href={BRAND.whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-whatsapp inline-flex h-10 flex-1 items-center justify-center gap-2 text-[12px] font-medium"
-            >
-              <WhatsAppGlyph size={15} />
-              <span>WhatsApp</span>
-            </a>
-            <a
-              href={BRAND.instagramUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-instagram inline-flex h-10 flex-1 items-center justify-center gap-2 text-[12px] font-medium"
-            >
-              <InstagramGlyph size={15} />
-              <span>Instagram</span>
-            </a>
-            <a
-              href={BRAND.mapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open store location in Google Maps"
-              className="btn-champagne inline-flex h-10 w-11 shrink-0 items-center justify-center"
-            >
-              <MapPin size={16} strokeWidth={1.8} />
-            </a>
-          </div>
+            <nav className="flex-1 overflow-y-auto px-5 py-3">
+              {navItems.map((item) => {
+                const isActiveItem =
+                  (item.isRoute && location.pathname.startsWith(item.to)) ||
+                  activeHref === item.href;
+                return (
+                  <Link
+                    key={item.href + item.label}
+                    to={item.to}
+                    aria-current={isActiveItem ? 'page' : undefined}
+                    onClick={() => {
+                      setActiveHref(item.href);
+                      setMenuOpen(false);
+                    }}
+                    className={`flex min-h-[46px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium tracking-[0.05em] no-underline transition-colors ${
+                      isActiveItem
+                        ? 'border-l-2 border-l-[#d8c39a] pl-3 text-[#d8c39a]'
+                        : 'text-[#f3ede2] hover:text-[#d8c39a]'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+              <Link
+                to="/cart"
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-[46px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#d8c39a] no-underline"
+              >
+                <span>Bag ({cartCount})</span>
+              </Link>
+              <Link
+                to="/wishlist"
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-[46px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#f3ede2] no-underline"
+              >
+                <span>Wishlist ({wishlistCount})</span>
+              </Link>
+              <Link
+                to="/account"
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-[46px] items-center justify-between border-b border-[rgba(243,237,226,0.08)] text-[14px] font-medium text-[#f3ede2] no-underline"
+              >
+                <span>{user ? 'My Account & Orders' : 'Sign In / Create Account'}</span>
+              </Link>
+              {isAnyStaff && (
+                <Link
+                  to="/admin"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex min-h-[46px] items-center justify-between text-[14px] font-semibold text-[#d8c39a] no-underline"
+                >
+                  <span>Admin Console</span>
+                </Link>
+              )}
+            </nav>
+
+            <div className="mt-auto flex items-center gap-2 border-t border-[rgba(243,237,226,0.12)] px-5 pt-4">
+              <a
+                href={
+                  settings.whatsappNumber
+                    ? buildWhatsAppLink(settings.whatsappNumber, "Hello FORM & FIT, I'd like to inquire about your collection.")
+                    : BRAND.whatsappUrl
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-whatsapp inline-flex h-10 flex-1 items-center justify-center gap-1.5 text-[11.5px] font-medium no-underline"
+              >
+                <WhatsAppGlyph size={14} />
+                <span>WhatsApp</span>
+              </a>
+              <a
+                href={settings.instagramUrl || BRAND.instagramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-instagram inline-flex h-10 flex-1 items-center justify-center gap-1.5 text-[11.5px] font-medium no-underline"
+              >
+                <InstagramGlyph size={14} />
+                <span>Instagram</span>
+              </a>
+              <a
+                href={settings.mapsUrl || BRAND.mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open store location in Google Maps"
+                className="btn-champagne inline-flex h-10 w-10 shrink-0 items-center justify-center no-underline"
+              >
+                <MapPin size={15} strokeWidth={1.8} />
+              </a>
+            </div>
+          </aside>
+
+          <button
+            type="button"
+            aria-label="Close menu backdrop"
+            onClick={() => setMenuOpen(false)}
+            className="h-full flex-1 cursor-pointer border-0 bg-black/60 backdrop-blur-[2px]"
+          />
         </div>
       )}
 

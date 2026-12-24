@@ -365,13 +365,20 @@ export function AdminOrdersPage() {
               <p className="m-0 pt-2 text-[11px] uppercase tracking-[0.16em] text-[#d8c39a]">Items &amp; Pricing</p>
               <ul className="m-0 list-none space-y-1.5 p-0">
                 {selected.items.map((i, idx) => (
-                  <li key={idx} className="flex justify-between gap-3 border-b border-[rgba(243,237,226,0.08)] pb-1">
-                    <span>
-                      {i.name} ({i.size}) × {i.quantity}{' '}
-                      <span className="text-[11.5px] text-[#a69e90]">
-                        @ {formatInr(i.unitPriceInr)}
+                  <li key={idx} className="flex justify-between gap-3 border-b border-[rgba(243,237,226,0.08)] pb-1.5">
+                    <div>
+                      <span>
+                        {i.name} ({i.size}) × {i.quantity}{' '}
+                        <span className="text-[11.5px] text-[#a69e90]">
+                          @ {formatInr(i.unitPriceInr)}
+                        </span>
                       </span>
-                    </span>
+                      {((i.alterationTypes && i.alterationTypes.length > 0) || i.alterationNote) && (
+                        <p className="m-0 mt-0.5 text-[11.5px] text-[#d8c39a]">
+                          Alteration: {[...(i.alterationTypes || []), i.alterationNote || ''].filter(Boolean).join(' · ')}
+                        </p>
+                      )}
+                    </div>
                     <span className="shrink-0 tabular-nums">{formatInr(i.lineTotalInr)}</span>
                   </li>
                 ))}

@@ -63,6 +63,11 @@ export function flyImageToTarget(
     { duration: 360, delay: 440, easing: 'ease-out' }
   );
 
-  anim.onfinish = () => clone.remove();
-  anim.oncancel = () => clone.remove();
+  const cleanupTimer = window.setTimeout(() => clone.remove(), 900);
+  const cleanup = () => {
+    window.clearTimeout(cleanupTimer);
+    clone.remove();
+  };
+  anim.onfinish = cleanup;
+  anim.oncancel = cleanup;
 }

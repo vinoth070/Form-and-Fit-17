@@ -327,6 +327,77 @@ function classifyFirebaseVerifyError(
   };
 }
 
+export interface VerifiedServerUser {
+  uid: string;
+  email: string;
+  decoded: DecodedIdToken;
+}
+
+/**
+ * Verifies the caller's Firebase ID token for signed-in customer endpoints
+ * without requiring admin or staff role membership.
+ */
+export async function verifySignedInRequest(req: {
+  headers?: unknown;
+}): Promise<
+  | { ok: true; user: VerifiedServerUser }
+  | { ok: false; status: number; error: string; code?: string; retryable?: boolean }
+> {
+  const authHeader = readAuthorizationHeader(req);
+  const token = extractBearerToken(authHeader);
+  const appletProjectId = readAppletConfigMeta().projectId || null;
+  const adminProjectId = getResolvedAdminProjectId();
+
+  if (!authHeader || !token) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'auth/missing-token',
+      retryable: true,
+      error: 'Authentication required. Please sign in and retry.',
+    };
+  }
+
+  const jwtMeta = readUnsafeJwtMeta(token);
+  if (jwtMeta.partCount !== 3) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'auth/invalid-id-token',
+      retryable: true,
+      error: 'Malformed Authorization Bearer token. Please sign in again.',
+    };
+  }
+
+  try {
+    const decoded = await getAdminAuth().verifyIdToken(token);
+    return {
+      ok: true,
+      user: {
+        uid: decoded.uid,
+        email: (decoded.email || '').toLowerCase(),
+        decoded,
+      },
+    };
+  } catch (err) {
+    if (isConfigError(err)) {
+      return { ok: false, status: 503, code: 'CONFIG_MISSING', retryable: false, error: err.message };
+    }
+    const classified = classifyFirebaseVerifyError(err, {
+      adminProjectId,
+      appletProjectId,
+      tokenAud: jwtMeta.aud,
+    });
+    return {
+      ok: false,
+      status: classified.status,
+      code: classified.code,
+      retryable: classified.retryable,
+      error: classified.error,
+    };
+  }
+}
+
 /**
  * Verifies the caller's Firebase ID token and enforces owner/admin authorization
  * on the server. Returns `{ ok: true, admin }` on success or `{ ok: false, status, error, code, retryable }`.

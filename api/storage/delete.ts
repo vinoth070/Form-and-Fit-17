@@ -9,7 +9,7 @@ import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
 const BUCKET = 'form-fit-media';
 const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
 const ALLOWED_BUCKETS = new Set([BUCKET, PRIVATE_DRAFT_BUCKET]);
-const SAFE_STORAGE_PATH_RE = /^(products|payment-qr|banners|categories|other)\/[a-zA-Z0-9._-]+$/;
+const SAFE_STORAGE_PATH_RE = /^(products|payment-qr|banners|categories|other|trash)\/[a-zA-Z0-9._-]+$/;
 
 function parseJsonBody(raw: unknown): Record<string, unknown> | null {
   if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
@@ -37,6 +37,7 @@ async function findActiveReferences(storagePath: string, candidateUrls: Set<stri
     announcementsSnap,
     settingsSnap,
     runwaySnap,
+    customRunwaysSnap,
     homeDraftsSnap,
     homePublishedSnap,
   ] = await Promise.all([
@@ -45,6 +46,7 @@ async function findActiveReferences(storagePath: string, candidateUrls: Set<stri
     db.collection('announcements').get(),
     db.collection('settings').doc('store').get(),
     db.collection('runwayModels').get(),
+    db.collection('customRunways').get(),
     db.collection('homepageDrafts').get(),
     db.collection('homepagePublished').get(),
   ]);
@@ -103,6 +105,27 @@ async function findActiveReferences(storagePath: string, candidateUrls: Set<stri
       (Array.isArray(r.items) &&
         r.items.some((it) => it?.imageStoragePath === storagePath || matchesValue(it?.image)));
     if (matched) refs.push(`Runway Look: ${r.name || docSnap.id}`);
+  }
+
+  for (const docSnap of customRunwaysSnap.docs) {
+    const cr = docSnap.data() as {
+      name?: string;
+      models?: Array<{
+        modelImageUrl?: string;
+        modelImageStoragePath?: string;
+        pins?: Array<{ image?: string; imageStoragePath?: string }>;
+      }>;
+    };
+    const matched =
+      Array.isArray(cr.models) &&
+      cr.models.some(
+        (m) =>
+          m?.modelImageStoragePath === storagePath ||
+          matchesValue(m?.modelImageUrl) ||
+          (Array.isArray(m?.pins) &&
+            m.pins.some((p) => p?.imageStoragePath === storagePath || matchesValue(p?.image)))
+      );
+    if (matched) refs.push(`Custom Runway: ${cr.name || docSnap.id}`);
   }
 
   const checkHomepageSection = (label: string, content: Record<string, any> | undefined): boolean => {
@@ -179,13 +202,44 @@ export default async function handler(req: any, res: any) {
       if (fallbackUrl) candidateUrls.add(fallbackUrl);
     }
 
-    // Server-side reference check ALWAYS runs to prevent deleting actively used storefront assets.
-    const activeRefs = await findActiveReferences(storagePath, candidateUrls);
-    if (activeRefs.length > 0) {
-      return res.status(409).json({
-        error: `Cannot delete image because it is still used by: ${activeRefs.join(', ')}. Unlink or replace it first.`,
-        references: activeRefs,
-      });
+    const mode = typeof body?.mode === 'string' ? body.mode.trim().toLowerCase() : 'permanent';
+
+    if (mode === 'restore') {
+      if (!storagePath.startsWith('trash/')) {
+        return res.status(400).json({ error: 'Only quarantined files inside trash/ can be restored.' });
+      }
+      const rawName = storagePath.slice('trash/'.length);
+      const sepIdx = rawName.indexOf('__');
+      const targetFolder = sepIdx > 0 ? rawName.slice(0, sepIdx) : 'other';
+      const origFile = sepIdx > 0 ? rawName.slice(sepIdx + 2) : rawName;
+      const safeFolder = /^(products|payment-qr|banners|categories|other)$/.test(targetFolder) ? targetFolder : 'other';
+      const destPath = `${safeFolder}/${origFile}`;
+      const { error: moveErr } = await supabaseAdmin.storage.from(targetBucket).move(storagePath, destPath);
+      if (moveErr) {
+        return res.status(502).json({ error: 'Unable to restore file from trash.' });
+      }
+      return res.status(200).json({ restored: true, bucket: targetBucket, fromPath: storagePath, path: destPath });
+    }
+
+    // Server-side reference check ALWAYS runs before trash or permanent delete.
+    if (!storagePath.startsWith('trash/')) {
+      const activeRefs = await findActiveReferences(storagePath, candidateUrls);
+      if (activeRefs.length > 0) {
+        return res.status(409).json({
+          error: `Cannot delete image because it is still used by: ${activeRefs.join(', ')}. Unlink or replace it first.`,
+          references: activeRefs,
+        });
+      }
+    }
+
+    if (mode === 'trash' && !storagePath.startsWith('trash/')) {
+      const [srcFolder, ...rest] = storagePath.split('/');
+      const destPath = `trash/${srcFolder}__${rest.join('_')}`.slice(0, 220);
+      const { error: moveErr } = await supabaseAdmin.storage.from(targetBucket).move(storagePath, destPath);
+      if (moveErr) {
+        return res.status(502).json({ error: 'Unable to move image to recoverable trash.' });
+      }
+      return res.status(200).json({ trashed: true, bucket: targetBucket, fromPath: storagePath, path: destPath });
     }
 
     const { error } = await supabaseAdmin.storage.from(targetBucket).remove([storagePath]);

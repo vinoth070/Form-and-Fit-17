@@ -1,6 +1,7 @@
 import { Check, ChevronLeft, ChevronRight, Copy, Heart, Ruler, Share2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { FreeAlterationBanner } from '../components/FreeAlterationBanner';
 import { BackpackBagIcon, WhatsAppGlyph } from '../components/Header';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReviewsSection } from '../components/ProductReviewsSection';
@@ -8,7 +9,7 @@ import { useStore } from '../context/StoreContext';
 import { fetchProductBySlug } from '../lib/firestoreService';
 import { flyImageToTarget } from '../lib/flyToTarget';
 import { buildWhatsAppLink, formatInr } from '../lib/format';
-import type { ProductRecord } from '../types/commerce';
+import { ALTERATION_OPTIONS, type ProductRecord } from '../types/commerce';
 import type { SizeGuideTab } from '../components/SizeFitGuideModal';
 
 function updateMetaTag(selector: string, attr: string, content: string) {
@@ -44,6 +45,10 @@ export function ProductDetailPage({
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [selectedColor, setSelectedColor] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
+  const [alterationOpen, setAlterationOpen] = useState(false);
+  const [alterationTypes, setAlterationTypes] = useState<string[]>([]);
+  const [alterationNote, setAlterationNote] = useState('');
+  const [adding, setAdding] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -57,6 +62,9 @@ export function ProductDetailPage({
       setLoading(true);
       setSelectedImageIdx(0);
       setQuantity(1);
+      setAlterationOpen(false);
+      setAlterationTypes([]);
+      setAlterationNote('');
       setFeedback(null);
       const res = await fetchProductBySlug(productSlug, canManageCatalogue);
       if (!active) return;
@@ -169,7 +177,7 @@ export function ProductDetailPage({
   };
 
   const handleAdd = async (buyNow = false) => {
-    if (!product) return;
+    if (!product || adding) return;
     if (product.priceInr <= 0) {
       setFeedback({ type: 'err', text: 'This product price is not confirmed yet. Contact us on WhatsApp.' });
       return;
@@ -182,8 +190,19 @@ export function ProductDetailPage({
       setFeedback({ type: 'err', text: 'Selected size is currently out of stock.' });
       return;
     }
+    setAdding(true);
     try {
-      await addToCart(product, selectedSize || 'Standard', Math.min(quantity, maxStock), selectedColor);
+      const alterationPayload =
+        alterationTypes.length > 0 || alterationNote.trim()
+          ? { types: alterationTypes, note: alterationNote.trim().slice(0, 400) }
+          : undefined;
+      await addToCart(
+        product,
+        selectedSize || 'Standard',
+        Math.min(quantity, maxStock),
+        selectedColor,
+        alterationPayload
+      );
       if (buyNow) {
         navigate('/checkout');
       } else {
@@ -192,6 +211,8 @@ export function ProductDetailPage({
       }
     } catch {
       setFeedback({ type: 'err', text: 'Unable to update bag right now. Please retry.' });
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -495,8 +516,64 @@ export function ProductDetailPage({
               </div>
             )}
 
+            {/* Optional Free Alteration Request */}
+            <div className="mt-6 border border-[rgba(216,195,154,0.24)] bg-[#0f0f11] p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#d8c39a]">
+                    Alteration Instructions (Optional)
+                  </p>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-[#a69e90]">
+                    Free alteration available on eligible items purchased from FORM &amp; FIT.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAlterationOpen((v) => !v)}
+                  className="shrink-0 cursor-pointer border border-[rgba(216,195,154,0.35)] bg-transparent px-3 py-1 text-[10.5px] uppercase tracking-[0.1em] text-[#d8c39a]"
+                >
+                  {alterationOpen ? 'Hide' : 'Add'}
+                </button>
+              </div>
+              {alterationOpen && (
+                <div className="mt-3 space-y-3 border-t border-[rgba(243,237,226,0.08)] pt-3">
+                  <div className="flex flex-wrap gap-2">
+                    {ALTERATION_OPTIONS.map((opt) => {
+                      const active = alterationTypes.includes(opt);
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() =>
+                            setAlterationTypes((prev) =>
+                              prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]
+                            )
+                          }
+                          className={`cursor-pointer border px-3 py-1.5 text-[11.5px] transition-colors ${
+                            active
+                              ? 'border-[#d8c39a] bg-[#d8c39a]/20 text-[#d8c39a]'
+                              : 'border-[rgba(243,237,226,0.18)] bg-[#141418] text-[#c7c0b3] hover:border-[#d8c39a]'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <textarea
+                    rows={2}
+                    maxLength={400}
+                    value={alterationNote}
+                    onChange={(e) => setAlterationNote(e.target.value)}
+                    placeholder="Specific measurements or fitting note (e.g. shorten sleeves by 1 inch)..."
+                    className="w-full border border-[rgba(243,237,226,0.2)] bg-[#141418] p-2.5 text-[12.5px] text-[#f3ede2] placeholder-[#7f786b] outline-none focus:border-[#d8c39a]"
+                  />
+                </div>
+              )}
+            </div>
+
             {/* Quantity & CTA */}
-            <div className="mt-7 flex flex-wrap items-center gap-3">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <div className="flex h-12 items-center border border-[rgba(243,237,226,0.22)] bg-[#0f0f11]">
                 <button
                   type="button"
@@ -521,12 +598,12 @@ export function ProductDetailPage({
 
               <button
                 type="button"
-                disabled={maxStock <= 0 || product.priceInr <= 0}
+                disabled={adding || maxStock <= 0 || product.priceInr <= 0}
                 onClick={() => handleAdd(false)}
                 className="btn-outline-luxury inline-flex h-12 flex-1 cursor-pointer items-center justify-center gap-2 px-5 text-[12px] font-semibold uppercase tracking-[0.12em] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <BackpackBagIcon size={16} />
-                <span>Add to Bag</span>
+                <span>{adding ? 'Adding...' : 'Add to Bag'}</span>
               </button>
 
               <button
@@ -550,11 +627,11 @@ export function ProductDetailPage({
 
             <button
               type="button"
-              disabled={maxStock <= 0 || product.priceInr <= 0}
+              disabled={adding || maxStock <= 0 || product.priceInr <= 0}
               onClick={() => handleAdd(true)}
               className="btn-champagne mt-3 inline-flex h-12 w-full cursor-pointer items-center justify-center text-[12px] font-semibold uppercase tracking-[0.14em] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Buy Now — Online UPI / WhatsApp
+              {adding ? 'Processing...' : 'Buy Now — Online UPI / WhatsApp'}
             </button>
 
             {feedback && (
@@ -640,10 +717,7 @@ export function ProductDetailPage({
                   <strong className="text-[#f3ede2]">Care:</strong> {product.careInstructions}
                 </p>
               )}
-              <p className="m-0 border-l-2 border-[#d8c39a] bg-[#0f0f11] px-4 py-3 text-[12.5px] leading-relaxed text-[#d4cec3]">
-                Enjoy complimentary alterations on purchases made at Form &amp; Fit. We also offer
-                alteration services for garments purchased elsewhere.
-              </p>
+              <FreeAlterationBanner compact />
               {settings.deliveryPolicy && (
                 <p className="m-0 text-[12px] text-[#a69e90]">
                   <strong className="text-[#d4cec3]">Delivery:</strong> {settings.deliveryPolicy}

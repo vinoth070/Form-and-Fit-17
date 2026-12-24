@@ -14,7 +14,22 @@ export type StockStatus = 'in_stock' | 'low_stock' | 'out_of_stock';
 
 export type PaymentMethod = 'whatsapp' | 'upi_qr';
 
-export type StorageFolder = 'products' | 'payment-qr' | 'banners' | 'categories' | 'other';
+export type StorageFolder = 'products' | 'payment-qr' | 'banners' | 'categories' | 'other' | 'trash';
+
+export type AlterationOption =
+  | 'Sleeve adjustment'
+  | 'Side fitting'
+  | 'Length adjustment'
+  | 'Hem adjustment'
+  | 'Other';
+
+export const ALTERATION_OPTIONS: AlterationOption[] = [
+  'Sleeve adjustment',
+  'Side fitting',
+  'Length adjustment',
+  'Hem adjustment',
+  'Other',
+];
 
 export type PaymentStatus =
   | 'not_started'
@@ -173,6 +188,8 @@ export interface CartItemRecord {
   size: string;
   color?: string;
   quantity: number;
+  alterationTypes?: string[];
+  alterationNote?: string;
   updatedAt?: unknown;
 }
 
@@ -192,6 +209,8 @@ export interface OrderItemSnapshot {
   unitPriceInr: number;
   quantity: number;
   lineTotalInr: number;
+  alterationTypes?: string[];
+  alterationNote?: string;
 }
 
 export interface ShippingAddressSnapshot {
@@ -300,6 +319,9 @@ export interface StoreSettings {
   whatsappGroupUrl?: string;
   mapsUrl?: string;
   storageQuotaBytes: number;
+  runwayEnabled?: boolean;
+  activeRunwayMode?: 'default' | 'custom';
+  activeRunwayId?: string;
   updatedBy?: string;
   updatedAt?: unknown;
 }
@@ -443,6 +465,51 @@ export interface RunwayModelRecord {
   isArchived: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface CustomRunwayPin {
+  pinNumber: number;
+  productId?: string;
+  productSlug?: string;
+  name: string;
+  category: string;
+  image: string;
+  imageStoragePath?: string;
+  imageBucket?: string;
+  imageIsPrivateDraft?: boolean;
+  description?: string;
+  xPercent: number;
+  yPercent: number;
+  isPublished?: boolean;
+}
+
+export interface CustomRunwayModel {
+  id: string;
+  number: string;
+  name: string;
+  alt: string;
+  description?: string;
+  modelImageUrl: string;
+  modelImageStoragePath?: string;
+  modelImageBucket?: string;
+  modelImageIsPrivateDraft?: boolean;
+  showDetails?: boolean;
+  sortOrder: number;
+  pins: CustomRunwayPin[];
+}
+
+export interface CustomRunwayConfig {
+  id: string;
+  name: string;
+  description?: string;
+  status: 'draft' | 'published';
+  spacing: number;
+  depth: number;
+  autoplay: boolean;
+  models: CustomRunwayModel[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  updatedBy?: string;
 }
 
 export interface NavigationItemRecord {

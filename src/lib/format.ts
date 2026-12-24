@@ -90,7 +90,7 @@ export function isValidIndianPhone(phone: string): boolean {
 }
 
 export function isValidIndianPin(pin: string): boolean {
-  return /^[1-9][0-9]{5}$/.test(pin.trim());
+  return /^\d{6}$/.test(pin.trim());
 }
 
 export function isValidEmail(email: string): boolean {
@@ -115,11 +115,20 @@ export function buildOrderWhatsAppMessage(order: OrderRecord, baseOrigin?: strin
     const variantParts = [`Size: ${item.size}`];
     if (item.color) variantParts.push(`Variant: ${item.color}`);
     const baseLine = `• ${item.name} (${variantParts.join(', ')}) — Qty ${item.quantity} × ${formatInr(item.unitPriceInr)} = ${formatInr(item.lineTotalInr)}`;
-    const safeSlug = (item.slug || '').trim();
-    if (origin && safeSlug && /^[a-z0-9-]+$/i.test(safeSlug)) {
-      return `${baseLine}\n  Link: ${origin}/product/${safeSlug}`;
+    const altParts: string[] = [];
+    if (Array.isArray(item.alterationTypes) && item.alterationTypes.length > 0) {
+      altParts.push(item.alterationTypes.join(', '));
     }
-    return baseLine;
+    if (item.alterationNote?.trim()) {
+      altParts.push(item.alterationNote.trim());
+    }
+    const altLine = altParts.length > 0 ? `\n  Alteration: ${altParts.join(' — ')}` : '';
+    const safeSlug = (item.slug || '').trim();
+    const linkLine =
+      origin && safeSlug && /^[a-z0-9-]+$/i.test(safeSlug)
+        ? `\n  Link: ${origin}/product/${safeSlug}`
+        : '';
+    return `${baseLine}${altLine}${linkLine}`;
   });
 
   const summaryLines = [
@@ -150,6 +159,7 @@ export function buildOrderWhatsAppMessage(order: OrderRecord, baseOrigin?: strin
     ...lines,
     ``,
     ...summaryLines,
+    ...(order.alterationNote?.trim() ? [`Order Alteration Request: ${order.alterationNote.trim()}`] : []),
     `Payment Status: ${PAYMENT_STATUS_LABEL[order.paymentStatus]}`,
     ``,
     `Please confirm availability and share UPI payment details.`,

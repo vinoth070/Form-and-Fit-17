@@ -61,12 +61,20 @@ interface StoreContextValue {
   cartCount: number;
   wishlist: WishlistItemRecord[];
   wishlistCount: number;
-  addToCart: (product: ProductRecord, size: string, quantity?: number, color?: string) => Promise<void>;
+  addToCart: (
+    product: ProductRecord,
+    size: string,
+    quantity?: number,
+    color?: string,
+    alteration?: { types?: string[]; note?: string }
+  ) => Promise<void>;
   updateCartQuantity: (itemId: string, quantity: number) => Promise<void>;
+  updateCartAlteration: (itemId: string, alterationTypes: string[], alterationNote: string) => Promise<void>;
   removeFromCart: (itemId: string) => Promise<void>;
   clearLocalCart: () => void;
   toggleWishlist: (product: ProductRecord) => Promise<void>;
   isInWishlist: (productId: string) => boolean;
+  setProfileLocal: (next: Partial<UserProfile>) => void;
 
   signInGoogle: () => Promise<void>;
   signInEmail: (email: string, password: string) => Promise<void>;
@@ -302,11 +310,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const addToCart = useCallback(
-    async (product: ProductRecord, size: string, quantity = 1, color = '') => {
+    async (
+      product: ProductRecord,
+      size: string,
+      quantity = 1,
+      color = '',
+      alteration?: { types?: string[]; note?: string }
+    ) => {
       const safeSize = size.trim() || 'Standard';
       const itemId = `${product.id}_${safeSize}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
       const existing = cart.find((i) => i.id === itemId);
       const nextQty = Math.min(20, (existing?.quantity || 0) + quantity);
+      const nextAltTypes = alteration?.types ?? existing?.alterationTypes ?? [];
+      const nextAltNote = (alteration?.note ?? existing?.alterationNote ?? '').trim().slice(0, 400);
 
       if (user) {
         await setDoc(doc(db, 'users', user.uid, 'cart', itemId), {
@@ -315,14 +331,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           size: safeSize,
           color: color || product.color || '',
           quantity: nextQty,
+          ...(nextAltTypes.length > 0 ? { alterationTypes: nextAltTypes } : {}),
+          ...(nextAltNote ? { alterationNote: nextAltNote } : {}),
           updatedAt: serverTimestamp(),
         });
       }
 
       setCart((prev) => {
         const next = prev.some((i) => i.id === itemId)
-          ? prev.map((i) => (i.id === itemId ? { ...i, quantity: nextQty } : i))
-          : [...prev, { id: itemId, productId: product.id, slug: product.slug, size: safeSize, color: color || product.color || '', quantity: nextQty }];
+          ? prev.map((i) =>
+              i.id === itemId
+                ? { ...i, quantity: nextQty, alterationTypes: nextAltTypes, alterationNote: nextAltNote }
+                : i
+            )
+          : [
+              ...prev,
+              {
+                id: itemId,
+                productId: product.id,
+                slug: product.slug,
+                size: safeSize,
+                color: color || product.color || '',
+                quantity: nextQty,
+                ...(nextAltTypes.length > 0 ? { alterationTypes: nextAltTypes } : {}),
+                ...(nextAltNote ? { alterationNote: nextAltNote } : {}),
+              },
+            ];
         if (!user) safeSessionSet(GUEST_CART_KEY, JSON.stringify(next));
         return next;
       });
@@ -347,6 +381,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [user]
   );
+
+  const updateCartAlteration = useCallback(
+    async (itemId: string, alterationTypes: string[], alterationNote: string) => {
+      const cleanTypes = alterationTypes.slice(0, 6);
+      const cleanNote = alterationNote.trim().slice(0, 400);
+      if (user) {
+        await updateDoc(doc(db, 'users', user.uid, 'cart', itemId), {
+          alterationTypes: cleanTypes,
+          alterationNote: cleanNote,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setCart((prev) => {
+        const next = prev.map((i) =>
+          i.id === itemId
+            ? { ...i, alterationTypes: cleanTypes, alterationNote: cleanNote }
+            : i
+        );
+        if (!user) safeSessionSet(GUEST_CART_KEY, JSON.stringify(next));
+        return next;
+      });
+    },
+    [user]
+  );
+
+  const setProfileLocal = useCallback((next: Partial<UserProfile>) => {
+    setProfile((prev) => (prev ? { ...prev, ...next } : null));
+  }, []);
 
   const removeFromCart = useCallback(
     async (itemId: string) => {
@@ -450,10 +512,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       wishlistCount: wishlist.length,
       addToCart,
       updateCartQuantity,
+      updateCartAlteration,
       removeFromCart,
       clearLocalCart,
       toggleWishlist,
       isInWishlist,
+      setProfileLocal,
       signInGoogle,
       signInEmail,
       signUpEmail,
@@ -477,10 +541,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     wishlist,
     addToCart,
     updateCartQuantity,
+    updateCartAlteration,
     removeFromCart,
     clearLocalCart,
     toggleWishlist,
     isInWishlist,
+    setProfileLocal,
     signInGoogle,
     signInEmail,
     signUpEmail,
