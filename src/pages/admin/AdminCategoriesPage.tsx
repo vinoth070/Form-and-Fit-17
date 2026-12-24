@@ -1,5 +1,6 @@
 import { Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import {
   deleteCategory,
@@ -40,9 +41,7 @@ export function AdminCategoriesPage() {
     load();
   }, []);
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadCategoryImageFile = async (file: File, onProgress?: (pct: number) => void) => {
     setError(null);
     setNotice(null);
     setUploadingPct(0);
@@ -53,17 +52,21 @@ export function AdminCategoriesPage() {
         file,
         folder: 'categories',
         ownerId: form.slug || form.name || editingId || 'category',
-        onProgress: setUploadingPct,
+        onProgress: (pct) => {
+          setUploadingPct(pct);
+          onProgress?.(pct);
+        },
         quotaBytes: settings.storageQuotaBytes,
         usedBytes,
       });
       setForm((prev) => ({ ...prev, imageUrl: uploaded.url }));
       setNotice('Category image uploaded to form-fit-media/categories. Click Add/Update to save.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Category image upload failed.');
+      const msg = err instanceof Error ? err.message : 'Category image upload failed.';
+      setError(msg);
+      throw new Error(msg);
     } finally {
       setUploadingPct(null);
-      e.target.value = '';
     }
   };
 
@@ -125,21 +128,26 @@ export function AdminCategoriesPage() {
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Description</label>
             <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
           </div>
-          <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
-            <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingPct !== null ? 'pointer-events-none opacity-55' : 'cursor-pointer'}`}>
-              <Upload size={14} />
-              <span>{uploadingPct !== null ? `Uploading ${uploadingPct}%` : 'Upload Category Image'}</span>
-              <input type="file" disabled={uploadingPct !== null} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleImageUpload} className="sr-only" />
-            </label>
-            <input
-              placeholder="Or paste public https:// category image URL"
-              value={form.imageUrl}
-              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-              className="h-10 flex-1 min-w-[220px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+          <div className="sm:col-span-2 space-y-2.5">
+            <MediaDropzone
+              compact
+              disabled={uploadingPct !== null}
+              label="Drag & drop category image, or browse"
+              hint="Target: form-fit-media/categories · Max 10 MB"
+              confirmLabel="Confirm & Upload"
+              onUploadFile={(file, onProgress) => uploadCategoryImageFile(file, onProgress)}
             />
-            {form.imageUrl && (
-              <img src={form.imageUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-10 border border-[rgba(216,195,154,0.3)] object-cover" />
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                placeholder="Or paste public https:// category image URL"
+                value={form.imageUrl}
+                onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                className="h-10 flex-1 min-w-[220px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+              />
+              {form.imageUrl && (
+                <img src={form.imageUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-10 border border-[rgba(216,195,154,0.3)] object-cover" />
+              )}
+            </div>
           </div>
           <div className="flex items-end gap-4 pb-1">
             <label className="inline-flex items-center gap-2 text-[13px] text-[#f3ede2]">

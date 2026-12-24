@@ -1,9 +1,13 @@
-import { ArrowLeft, Check, Star, Truck } from 'lucide-react';
+import { ArrowLeft, Check, ShoppingBag, Star, Truck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { WhatsAppGlyph } from '../components/Header';
 import { useStore } from '../context/StoreContext';
-import { fetchOrderByPublicNumber, fetchOrderTimeline } from '../lib/firestoreService';
+import {
+  fetchOrderByPublicNumber,
+  subscribeOrderDoc,
+  subscribeOrderTimeline,
+} from '../lib/firestoreService';
 import {
   buildOrderWhatsAppMessage,
   buildWhatsAppLink,
@@ -36,29 +40,70 @@ function getStageIndex(status: OrderStatus): number {
 
 export function OrderDetailCustomerPage() {
   const { publicOrderNumber } = useParams<{ publicOrderNumber: string }>();
-  const { user, settings, isAnyStaff } = useStore();
+  const { user, authReady, settings, isAnyStaff } = useStore();
   const [order, setOrder] = useState<OrderRecord | null>(null);
   const [timeline, setTimeline] = useState<OrderTimelineEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [liveWarning, setLiveWarning] = useState(false);
 
   useEffect(() => {
+    if (!authReady) return;
     if (!user || !publicOrderNumber) {
+      setOrder(null);
+      setTimeline([]);
       setLoading(false);
       return;
     }
+    let active = true;
+    let unsubOrder: (() => void) | null = null;
+    let unsubTimeline: (() => void) | null = null;
+    setLoading(true);
+    setLiveWarning(false);
+
     fetchOrderByPublicNumber(publicOrderNumber, user.uid, isAnyStaff)
-      .then(async (ord) => {
+      .then((ord) => {
+        if (!active) return;
         setOrder(ord);
         if (ord) {
-          const evs = await fetchOrderTimeline(ord.id, isAnyStaff);
-          evs.sort((a, b) => safeTimestampMs(a.createdAt) - safeTimestampMs(b.createdAt));
-          setTimeline(evs);
+          unsubOrder = subscribeOrderDoc(
+            ord.id,
+            (nextOrd) => {
+              if (!active) return;
+              if (nextOrd) {
+                setOrder(nextOrd);
+                setLiveWarning(false);
+              }
+            },
+            () => {
+              if (active) setLiveWarning(true);
+            }
+          );
+          unsubTimeline = subscribeOrderTimeline(
+            ord.id,
+            isAnyStaff,
+            (evs) => {
+              if (!active) return;
+              evs.sort((a, b) => safeTimestampMs(a.createdAt) - safeTimestampMs(b.createdAt));
+              setTimeline(evs);
+            },
+            () => {
+              if (active) setLiveWarning(true);
+            }
+          );
         }
       })
-      .finally(() => setLoading(false));
-  }, [publicOrderNumber, user, isAnyStaff]);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
 
-  if (loading) {
+    return () => {
+      active = false;
+      unsubOrder?.();
+      unsubTimeline?.();
+    };
+  }, [publicOrderNumber, user, authReady, isAnyStaff]);
+
+  if (!authReady || loading) {
     return <div className="flex min-h-[65vh] items-center justify-center bg-[#080809] text-[#a69e90]">Loading order...</div>;
   }
 
@@ -67,9 +112,14 @@ export function OrderDetailCustomerPage() {
       <div className="flex min-h-[70vh] flex-col items-center justify-center bg-[#080809] px-6 text-center">
         <h1 className="font-display text-[32px] font-normal text-[#f3ede2]">Order Not Found</h1>
         <p className="mt-2 text-[14px] text-[#a69e90]">Sign in with the account that placed this order.</p>
-        <Link to="/account/orders" className="btn-champagne mt-5 inline-flex h-10 items-center px-6 text-[11px] font-semibold uppercase tracking-[0.12em]">
-          Back to My Orders
-        </Link>
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <Link to="/account/orders" className="btn-champagne inline-flex h-10 items-center px-6 text-[11px] font-semibold uppercase tracking-[0.12em]">
+            Back to My Orders
+          </Link>
+          <Link to="/collections" className="btn-outline-luxury inline-flex h-10 items-center px-6 text-[11px] font-semibold uppercase tracking-[0.12em]">
+            Shop Collections
+          </Link>
+        </div>
       </div>
     );
   }
@@ -77,10 +127,22 @@ export function OrderDetailCustomerPage() {
   return (
     <div className="min-h-[75vh] bg-[#080809] px-6 py-12 sm:px-10 lg:px-14">
       <div className="mx-auto max-w-[1000px]">
-        <Link to="/account/orders" className="inline-flex items-center gap-2 text-[12px] uppercase tracking-[0.14em] text-[#d8c39a] hover:underline">
-          <ArrowLeft size={14} />
-          <span>My Orders</span>
-        </Link>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Link to="/account/orders" className="inline-flex items-center gap-2 text-[12px] uppercase tracking-[0.14em] text-[#d8c39a] hover:underline">
+            <ArrowLeft size={14} />
+            <span>My Orders</span>
+          </Link>
+          <Link to="/collections" className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.14em] text-[#c7c0b3] hover:text-[#d8c39a]">
+            <ShoppingBag size={13} />
+            <span>Continue Shopping</span>
+          </Link>
+        </div>
+
+        {liveWarning && (
+          <p role="status" className="mt-4 border border-amber-400/35 bg-amber-500/10 px-4 py-2.5 text-[12px] text-amber-200">
+            Showing the last synced order state. Live updates will resume automatically when your connection stabilizes.
+          </p>
+        )}
 
         <div className="mt-4 flex flex-wrap items-start justify-between gap-4 border-b border-[rgba(243,237,226,0.12)] pb-6">
           <div>

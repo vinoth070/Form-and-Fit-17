@@ -17,7 +17,7 @@ import type { CustomerAddress, PaymentMethod } from '../types/commerce';
 
 export function CheckoutPage() {
   const navigate = useNavigate();
-  const { user, profile, cart, products, settings, clearLocalCart } = useStore();
+  const { user, authReady, profile, cart, products, settings, clearLocalCart } = useStore();
   const idempotencyKeyRef = useRef<string>(generateId('idem'));
 
   const [savedAddresses, setSavedAddresses] = useState<CustomerAddress[]>([]);
@@ -136,6 +136,14 @@ export function CheckoutPage() {
     }
   };
 
+  if (!authReady) {
+    return (
+      <div className="flex min-h-[65vh] items-center justify-center bg-[#080809] text-[#a69e90]">
+        Loading checkout...
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <div className="min-h-[75vh] bg-[#080809] px-6 py-14 sm:px-10">
@@ -151,6 +159,11 @@ export function CheckoutPage() {
           </p>
           <div className="mt-8">
             <AuthPanel />
+          </div>
+          <div className="mt-6 text-center">
+            <Link to="/collections" className="text-[11.5px] uppercase tracking-[0.14em] text-[#d8c39a] hover:underline">
+              Continue Shopping →
+            </Link>
           </div>
         </div>
       </div>

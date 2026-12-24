@@ -25,8 +25,11 @@ import {
   fetchPublicCategories,
   fetchPublishedProducts,
   fetchStoreSettings,
+  subscribePublishedProducts,
   subscribeStoreSettings,
+  subscribeVisibleProductReviewsSummary,
 } from '../lib/firestoreService';
+import { computeProductRatingMap, type ProductRatingSummary } from '../lib/format';
 import { DEFAULT_STORE_SETTINGS } from '../lib/seedData';
 import type {
   CartItemRecord,
@@ -52,6 +55,7 @@ interface StoreContextValue {
   settings: StoreSettings;
   categories: CategoryRecord[];
   products: ProductRecord[];
+  ratingByProduct: Record<string, ProductRatingSummary>;
   catalogLoading: boolean;
   catalogError: string | null;
   refreshCatalog: () => Promise<void>;
@@ -123,6 +127,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [ratingByProduct, setRatingByProduct] = useState<Record<string, ProductRatingSummary>>({});
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
 
@@ -163,10 +168,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     refreshCatalog();
   }, [refreshCatalog]);
 
-  // Live single-document sync for store settings (payment QR, UPI ID, announcements) across all devices.
+  // Live single-document sync for store settings (payment QR, UPI ID, runway ON/OFF, announcements).
   useEffect(() => {
     const unsubscribe = subscribeStoreSettings((nextSettings) => {
       setSettings(nextSettings);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Live sync for published products (price, stock status, newly published/unpublished items).
+  useEffect(() => {
+    const unsubscribe = subscribePublishedProducts((nextProducts) => {
+      lastCatalogFetchRef.current = Date.now();
+      setProducts(nextProducts);
+      setCatalogLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Live sync for real product ratings derived strictly from visible productReviews.
+  useEffect(() => {
+    const unsubscribe = subscribeVisibleProductReviewsSummary((reviews) => {
+      setRatingByProduct(computeProductRatingMap(reviews));
     });
     return () => unsubscribe();
   }, []);
@@ -185,6 +208,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // Sync user profile, staff role (incl. pending invitation acceptance), cart & wishlist
   useEffect(() => {
+    let active = true;
+    const safetyTimer = window.setTimeout(() => {
+      if (active) setAuthReady(true);
+    }, 5000);
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       if (!nextUser) {
@@ -303,10 +330,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         console.warn('Auth sync warning:', err);
       } finally {
-        setAuthReady(true);
+        window.clearTimeout(safetyTimer);
+        if (active) setAuthReady(true);
       }
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      window.clearTimeout(safetyTimer);
+      unsub();
+    };
   }, []);
 
   const addToCart = useCallback(
@@ -502,6 +534,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       settings,
       categories,
       products,
+      ratingByProduct,
       catalogLoading,
       catalogError,
       refreshCatalog,
@@ -533,6 +566,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     settings,
     categories,
     products,
+    ratingByProduct,
     catalogLoading,
     catalogError,
     refreshCatalog,

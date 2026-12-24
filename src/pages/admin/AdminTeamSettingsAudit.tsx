@@ -1,5 +1,6 @@
 import { Lock, ShieldCheck, Upload, UserPlus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import { getPublicAppConfig } from '../../lib/envConfig';
 import {
@@ -178,9 +179,7 @@ export function AdminSettingsPage() {
 
   const qrIsUnsaved = (form.qrImageUrl || '').trim() !== (settings.qrImageUrl || '').trim();
 
-  const handleQrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadQrFile = async (file: File, onProgress?: (pct: number) => void) => {
     setErr(null);
     setMsg(null);
     setUploadingQr(true);
@@ -208,7 +207,10 @@ export function AdminSettingsPage() {
         file,
         folder: 'payment-qr',
         ownerId: 'upi-qr',
-        onProgress: setQrUploadPct,
+        onProgress: (pct) => {
+          setQrUploadPct(pct);
+          onProgress?.(pct);
+        },
         quotaBytes: effectiveQuota,
         usedBytes,
         visibility: 'published',
@@ -220,11 +222,12 @@ export function AdminSettingsPage() {
       }));
       setMsg('QR image uploaded to form-fit-media/payment-qr. Click "Save Settings" below to publish it live across all customers and devices.');
     } catch (error) {
-      setErr(error instanceof Error ? error.message : 'QR upload failed. You may also paste a public HTTPS image URL.');
+      const m = error instanceof Error ? error.message : 'QR upload failed. You may also paste a public HTTPS image URL.';
+      setErr(m);
+      throw new Error(m);
     } finally {
       setUploadingQr(false);
       setQrUploadPct(null);
-      e.target.value = '';
     }
   };
 
@@ -280,12 +283,15 @@ export function AdminSettingsPage() {
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Payee Name</label>
             <input value={form.payeeName || ''} onChange={(e) => setForm({ ...form, payeeName: e.target.value })} className={inputCls} />
           </div>
-          <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
-            <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingQr ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
-              <Upload size={14} />
-              <span>{uploadingQr ? `Uploading QR${qrUploadPct !== null ? ` · ${qrUploadPct}%` : '...'}` : 'Upload QR Image'}</span>
-              <input type="file" disabled={uploadingQr} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleQrUpload} className="sr-only" />
-            </label>
+          <div className="sm:col-span-2 space-y-3">
+            <MediaDropzone
+              disabled={uploadingQr}
+              label="Drag & drop UPI QR code image here, or browse"
+              hint="Target: form-fit-media/payment-qr · JPEG, PNG, WEBP, AVIF · Max 10 MB"
+              confirmLabel="Confirm & Upload QR"
+              onUploadFile={(file, onProgress) => uploadQrFile(file, onProgress)}
+            />
+            <div className="flex flex-wrap items-center gap-3">
             <input
               placeholder="Or paste public https:// QR image URL"
               value={form.qrImageUrl || ''}
@@ -308,6 +314,7 @@ export function AdminSettingsPage() {
                 Clear QR
               </button>
             )}
+            </div>
           </div>
           {form.qrImageUrl && (
             <div className="sm:col-span-2 max-w-[160px] bg-white p-2">

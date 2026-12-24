@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import {
   deleteRunwayModelAdmin,
@@ -776,18 +777,52 @@ export function AdminRunwayPage() {
                   </span>
                 )}
               </div>
-              <label className="btn-outline-luxury inline-flex h-9 cursor-pointer items-center gap-2 px-4 text-[10.5px] font-semibold uppercase tracking-[0.12em]">
-                {uploading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
-                <span>{uploading ? 'Uploading...' : 'Upload Draft Image'}</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/avif"
-                  className="sr-only"
-                  disabled={uploading}
-                  onChange={(e) => handleModelUpload(e.target.files?.[0])}
-                />
-              </label>
+              <span className="text-[10.5px] uppercase tracking-[0.12em] text-[#8f887b]">
+                Draft bucket by default
+              </span>
             </div>
+            <MediaDropzone
+              compact
+              disabled={uploading}
+              label="Drag & drop runway model image, or browse"
+              hint="Uploaded privately to form-fit-private-drafts until published · Max 10 MB"
+              confirmLabel="Confirm & Upload Draft"
+              onUploadFile={async (file, onProgress) => {
+                setUploading(true);
+                setError(null);
+                setNotice(null);
+                try {
+                  const res = await uploadPublicImage({
+                    file,
+                    folder: 'other',
+                    ownerId: editingId || `runway-${Date.now()}`,
+                    quotaBytes: settings.storageQuotaBytes || 0,
+                    usedBytes: 0,
+                    visibility: 'draft',
+                    onProgress,
+                  });
+                  setModelImageUrl(res.url);
+                  setModelImagePreview(res.previewUrl || res.url);
+                  setModelImageStoragePath(res.storagePath);
+                  setModelImageBucket(res.bucket);
+                  setModelImageIsPrivateDraft(res.isPrivateDraft);
+                  if (res.isPrivateDraft && res.previewUrl) {
+                    setSignedPreviews((prev) => ({ ...prev, [res.storagePath]: res.previewUrl! }));
+                  }
+                  setNotice(
+                    res.isPrivateDraft
+                      ? 'Model image uploaded privately to draft storage. It stays hidden until you publish this look.'
+                      : 'Runway model image uploaded to storage.'
+                  );
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Image upload failed.';
+                  setError(msg);
+                  throw new Error(msg);
+                } finally {
+                  setUploading(false);
+                }
+              }}
+            />
             <input
               value={modelImageUrl}
               onChange={(e) => {
@@ -942,7 +977,7 @@ export function AdminRunwayPage() {
                         placeholder="Short styling description"
                         className="h-9 w-full border border-[rgba(243,237,226,0.16)] bg-[#0f0f11] px-2.5 text-[12px] text-[#f3ede2]"
                       />
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="space-y-2">
                         <input
                           value={item.image}
                           onChange={(e) =>
@@ -953,24 +988,49 @@ export function AdminRunwayPage() {
                               imageIsPrivateDraft: false,
                             })
                           }
-                          placeholder="Thumbnail image URL"
-                          className="h-9 flex-1 border border-[rgba(243,237,226,0.16)] bg-[#0f0f11] px-2.5 text-[12px] text-[#f3ede2]"
+                          placeholder="Thumbnail image URL or drag & drop below"
+                          className="h-9 w-full border border-[rgba(243,237,226,0.16)] bg-[#0f0f11] px-2.5 text-[12px] text-[#f3ede2]"
                         />
-                        <label className="btn-outline-luxury inline-flex h-9 cursor-pointer items-center gap-1.5 px-3 text-[10px] uppercase tracking-[0.12em]">
-                          {uploadingItemIdx === idx ? (
-                            <Loader2 size={12} className="animate-spin" />
-                          ) : (
-                            <Upload size={12} />
-                          )}
-                          <span>Upload</span>
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp,image/avif"
-                            className="sr-only"
-                            disabled={uploadingItemIdx === idx}
-                            onChange={(e) => handleItemUpload(idx, e.target.files?.[0])}
-                          />
-                        </label>
+                        <MediaDropzone
+                          compact
+                          disabled={uploadingItemIdx === idx}
+                          label="Drop piece thumbnail, or browse"
+                          hint="Max 10 MB · Draft storage"
+                          confirmLabel="Confirm & Upload"
+                          onUploadFile={async (file, onProgress) => {
+                            setUploadingItemIdx(idx);
+                            setError(null);
+                            try {
+                              const res = await uploadPublicImage({
+                                file,
+                                folder: 'other',
+                                ownerId: `${editingId || 'runway'}-item-${idx + 1}`,
+                                quotaBytes: settings.storageQuotaBytes || 0,
+                                usedBytes: 0,
+                                visibility: 'draft',
+                                onProgress,
+                              });
+                              if (res.isPrivateDraft && res.previewUrl) {
+                                setSignedPreviews((prev) => ({
+                                  ...prev,
+                                  [res.storagePath]: res.previewUrl!,
+                                }));
+                              }
+                              updateItem(idx, {
+                                image: res.url,
+                                imageStoragePath: res.storagePath,
+                                imageBucket: res.bucket,
+                                imageIsPrivateDraft: res.isPrivateDraft,
+                              });
+                            } catch (err) {
+                              const msg = err instanceof Error ? err.message : 'Item upload failed.';
+                              setError(msg);
+                              throw new Error(msg);
+                            } finally {
+                              setUploadingItemIdx(null);
+                            }
+                          }}
+                        />
                       </div>
                       {thumb && (
                         <img

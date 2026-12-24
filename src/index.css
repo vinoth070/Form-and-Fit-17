@@ -2785,3 +2785,137 @@ runway-section.is-details-hidden .rw__lb-hint {
     padding-bottom: 0;
   }
 }
+
+/* ============================================================================
+   Subtle Luxury Motion Primitives (Drawers, Modals, Popovers, Carousel, Heart)
+   ============================================================================ */
+@keyframes ffFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ffDrawerSlideIn {
+  from {
+    transform: translate3d(28px, 0, 0);
+    opacity: 0.65;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ffModalLiftIn {
+  from {
+    transform: translate3d(0, 14px, 0) scale(0.97);
+    opacity: 0;
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ffPanelReveal {
+  from {
+    transform: translate3d(0, 8px, 0);
+    opacity: 0;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes ffEmptyReveal {
+  from {
+    transform: translate3d(0, 12px, 0) scale(0.96);
+    opacity: 0;
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ffHeartPop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.18);
+  }
+  68% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.ff-drawer-backdrop,
+.ff-modal-backdrop {
+  animation: ffFadeIn 0.22s ease-out both;
+}
+
+.ff-drawer-panel {
+  animation: ffDrawerSlideIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.ff-modal-panel {
+  animation: ffModalLiftIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.ff-panel-in {
+  animation: ffPanelReveal 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ff-empty-in {
+  animation: ffEmptyReveal 0.34s cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+}
+
+.ff-heart-pop {
+  animation: ffHeartPop 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ff-icon-tap:active {
+  transform: scale(0.9);
+}
+
+.ff-carousel {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(216, 195, 154, 0.3) transparent;
+}
+
+.ff-carousel::-webkit-scrollbar {
+  height: 5px;
+}
+
+.ff-carousel::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ff-carousel::-webkit-scrollbar-thumb {
+  background: rgba(216, 195, 154, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-drawer-backdrop,
+  .ff-modal-backdrop,
+  .ff-drawer-panel,
+  .ff-modal-panel,
+  .ff-panel-in,
+  .ff-empty-in,
+  .ff-heart-pop {
+    animation: none !important;
+  }
+  .ff-icon-tap:active {
+    transform: none !important;
+  }
+}

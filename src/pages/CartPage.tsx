@@ -45,12 +45,24 @@ export function CartPage() {
   return (
     <div className="min-h-[75vh] bg-[#080809] px-6 py-12 sm:px-10 lg:px-14">
       <div className="mx-auto max-w-[1200px]">
-        <p className="m-0 text-[11px] font-medium uppercase tracking-[0.22em] text-[#d8c39a]">
-          Bag Review
-        </p>
-        <h1 className="mt-2 font-display text-[clamp(2.2rem,4vw,3.4rem)] font-normal text-[#f3ede2]">
-          Your Bag
-        </h1>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="m-0 text-[11px] font-medium uppercase tracking-[0.22em] text-[#d8c39a]">
+              Bag Review
+            </p>
+            <h1 className="mt-2 font-display text-[clamp(2.2rem,4vw,3.4rem)] font-normal text-[#f3ede2]">
+              Your Bag
+            </h1>
+          </div>
+          {enriched.length > 0 && (
+            <Link
+              to="/collections"
+              className="btn-outline-luxury inline-flex h-10 items-center px-5 text-[11px] font-medium uppercase tracking-[0.12em]"
+            >
+              Continue Shopping
+            </Link>
+          )}
+        </div>
 
         {enriched.length === 0 ? (
           <div className="mt-10 border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] px-6 py-16 text-center">

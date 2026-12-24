@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import {
   deleteMediaAssetSafely,
@@ -951,6 +952,80 @@ export function AdminStoragePage() {
         );
       })()}
 
+      {/* Separate 6-Point Storage Diagnostics */}
+      {(() => {
+        const lowerErr = (usageError || '').toLowerCase();
+        const isPreviewHost =
+          lowerErr.includes('returned html instead of json') ||
+          lowerErr.includes('is not available in this preview host') ||
+          lowerErr.includes('http 404');
+        const apiStatus = liveUsage
+          ? { label: 'Connected', cls: 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10' }
+          : isPreviewHost
+          ? { label: 'Preview Host (No /api)', cls: 'text-amber-200 border-amber-400/35 bg-amber-400/10' }
+          : usageError
+          ? { label: 'Unavailable', cls: 'text-rose-200 border-rose-500/35 bg-rose-500/10' }
+          : { label: 'Checking...', cls: 'text-[#c7c0b3] border-[rgba(243,237,226,0.18)] bg-[#141418]' };
+        const bucketStatus = liveUsage
+          ? {
+              label: liveUsage.privateDraftBucketAvailable ? 'Both Reachable' : 'Public Only',
+              cls: liveUsage.privateDraftBucketAvailable
+                ? 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
+                : 'text-amber-200 border-amber-400/35 bg-amber-400/10',
+            }
+          : { label: 'Unverified', cls: 'text-[#a69e90] border-[rgba(243,237,226,0.14)] bg-[#141418]' };
+        const actualUsageLabel = liveUsage
+          ? `${formatBytes(stats.combinedUsedBytes)} (Live)`
+          : `${formatBytes(stats.combinedUsedBytes)} (Fallback)`;
+        const quotaStatus = stats.providerQuotaAvailable
+          ? {
+              label: `${liveUsage?.providerPlan || 'Active'} Plan`,
+              cls: 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10',
+            }
+          : {
+              label: 'Provider quota unavailable',
+              cls: 'text-amber-200 border-amber-400/35 bg-amber-400/10',
+            };
+        const reservationStatus =
+          stats.appCapWarning === 'full'
+            ? { label: 'Blocked (Cap Full)', cls: 'text-rose-200 border-rose-500/35 bg-rose-500/10' }
+            : { label: 'Atomic Tx Enforced', cls: 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10' };
+
+        const items = [
+          { title: 'Storage API Connectivity', value: apiStatus.label, cls: apiStatus.cls },
+          { title: 'Supabase Bucket Connectivity', value: bucketStatus.label, cls: bucketStatus.cls },
+          {
+            title: 'Actual Object Usage',
+            value: actualUsageLabel,
+            cls: liveUsage
+              ? 'text-[#f3ede2] border-[rgba(216,195,154,0.3)] bg-[#141418]'
+              : 'text-amber-200 border-amber-400/35 bg-amber-400/10',
+          },
+          {
+            title: 'Application Safety Cap',
+            value: `${MAX_APP_STORAGE_LABEL} (${stats.appCapUsagePercent.toFixed(1)}%)`,
+            cls: 'text-[#d8c39a] border-[rgba(216,195,154,0.3)] bg-[#141418]',
+          },
+          { title: 'Provider Quota Availability', value: quotaStatus.label, cls: quotaStatus.cls },
+          { title: 'Upload Reservation Status', value: reservationStatus.label, cls: reservationStatus.cls },
+        ];
+
+        return (
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6" aria-label="Storage diagnostics">
+            {items.map((item) => (
+              <div key={item.title} className={`border px-3 py-2.5 ${item.cls}`}>
+                <p className="m-0 text-[9.5px] font-medium uppercase tracking-[0.1em] opacity-80">
+                  {item.title}
+                </p>
+                <p className="m-0 mt-1 text-[11.5px] font-semibold leading-snug">
+                  {item.value}
+                </p>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
+
       {/* Primary Storage Box Summary */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
         <div className="border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-5 lg:col-span-3">
@@ -1205,27 +1280,64 @@ export function AdminStoragePage() {
                 </p>
               )}
             </div>
-            <label
-              className={`btn-champagne inline-flex h-9 items-center justify-center gap-1.5 px-3 text-[11px] font-semibold uppercase tracking-[0.1em] ${
-                uploadingPct !== null || stats.isFull ? 'pointer-events-none opacity-55' : 'cursor-pointer'
-              }`}
-            >
-              <Upload size={13} />
-              <span>
-                {stats.isFull
-                  ? 'Storage Full'
-                  : uploadingPct !== null
-                  ? `Uploading ${uploadingPct}%...`
-                  : 'Upload Image'}
-              </span>
-              <input
-                type="file"
-                disabled={uploadingPct !== null || stats.isFull}
-                accept="image/jpeg,image/png,image/webp,image/avif"
-                onChange={handleUpload}
-                className="sr-only"
-              />
-            </label>
+            <MediaDropzone
+              compact
+              disabled={uploadingPct !== null || stats.isFull}
+              label={stats.isFull ? 'Storage Full' : 'Drag & drop image or browse'}
+              hint={`Target: ${effectiveUploadVisibility === 'draft' ? SUPABASE_PRIVATE_DRAFT_BUCKET : SUPABASE_MEDIA_BUCKET} · Max 10 MB`}
+              confirmLabel="Confirm & Upload"
+              onUploadFile={async (file, onProgress) => {
+                setError(null);
+                setNotice(null);
+                if (file.size > MAX_FILE_BYTES) {
+                  const msg = `File "${file.name}" is ${formatBytes(file.size)}, which exceeds the 10 MB individual file limit.`;
+                  setError(msg);
+                  throw new Error(msg);
+                }
+                if (stats.combinedUsedBytes + file.size > stats.effectiveLimitBytes) {
+                  const avail = formatBytes(stats.effectiveRemainingBytes);
+                  const limitLabel =
+                    stats.effectiveLimitSource === 'supabase_plan'
+                      ? `your actual Supabase ${liveUsage?.providerPlan || ''} plan storage limit`.replace(/\s+/g, ' ')
+                      : stats.effectiveLimitSource === 'manual_quota'
+                      ? 'your manually configured store quota'
+                      : `the ${MAX_APP_STORAGE_LABEL} application storage cap`;
+                  const msg = `Upload blocked: "${file.name}" (${formatBytes(file.size)}) exceeds ${limitLabel} (${avail} remaining of ${formatBytes(stats.effectiveLimitBytes)}).`;
+                  setError(msg);
+                  throw new Error(msg);
+                }
+                const ctrl = new AbortController();
+                uploadAbortRef.current = ctrl;
+                setUploadingPct(0);
+                try {
+                  const uploaded = await uploadPublicImage({
+                    file,
+                    folder: uploadFolder === 'trash' ? 'other' : uploadFolder,
+                    ownerId: uploadFolder === 'trash' ? 'other' : uploadFolder,
+                    visibility: effectiveUploadVisibility,
+                    onProgress: (pct) => {
+                      setUploadingPct(pct);
+                      onProgress(pct);
+                    },
+                    quotaBytes: stats.effectiveLimitBytes,
+                    usedBytes: stats.combinedUsedBytes,
+                    signal: ctrl.signal,
+                  });
+                  setNotice(`Uploaded "${file.name}" to ${uploaded.bucket}/${uploaded.storagePath}. Refreshing live storage stats...`);
+                  await load(true);
+                  setNotice(`Uploaded "${file.name}" to ${uploaded.bucket}/${uploaded.storagePath}. Live storage usage refreshed.`);
+                } catch (err) {
+                  const aborted = ctrl.signal.aborted;
+                  const msg = aborted ? 'Upload cancelled.' : err instanceof Error ? err.message : 'Upload failed.';
+                  setLastFailedFile(aborted ? null : file);
+                  setError(msg);
+                  throw new Error(msg);
+                } finally {
+                  uploadAbortRef.current = null;
+                  setUploadingPct(null);
+                }
+              }}
+            />
             {uploadingPct !== null && (
               <div className="space-y-1.5">
                 <div className="h-1.5 w-full overflow-hidden bg-[#1a1a1f]">

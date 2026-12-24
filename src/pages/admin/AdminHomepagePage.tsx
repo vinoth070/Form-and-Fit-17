@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import {
   fetchAllHomepageDraftsAdmin,
@@ -860,23 +861,51 @@ export function AdminHomepagePage() {
                         Clear
                       </button>
                     )}
-                    <label className="btn-outline-luxury inline-flex h-9 cursor-pointer items-center gap-2 px-4 text-[10.5px] font-semibold uppercase tracking-[0.12em]">
-                      {uploadingKey === 'section' ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Upload size={13} />
-                      )}
-                      <span>{uploadingKey === 'section' ? 'Uploading...' : 'Upload Draft Image'}</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/avif"
-                        className="sr-only"
-                        disabled={uploadingKey === 'section'}
-                        onChange={(e) => handleUploadSectionMedia(e.target.files?.[0])}
-                      />
-                    </label>
                   </div>
                 </div>
+                <MediaDropzone
+                  compact
+                  disabled={uploadingKey === 'section'}
+                  label="Drag & drop section banner image, or browse"
+                  hint="Target: form-fit-private-drafts/banners · Max 10 MB"
+                  confirmLabel="Confirm & Upload"
+                  onUploadFile={async (file, onProgress) => {
+                    setUploadingKey('section');
+                    setError(null);
+                    setNotice(null);
+                    try {
+                      const res = await uploadPublicImage({
+                        file,
+                        folder: 'banners',
+                        ownerId: `home-${selectedKey}`,
+                        quotaBytes: settings.storageQuotaBytes || 0,
+                        usedBytes: 0,
+                        visibility: 'draft',
+                        onProgress,
+                      });
+                      if (res.isPrivateDraft && res.previewUrl) {
+                        setSignedPreviews((prev) => ({ ...prev, [res.storagePath]: res.previewUrl! }));
+                      }
+                      updateContent({
+                        mediaUrl: res.url,
+                        mediaStoragePath: res.storagePath,
+                        mediaBucket: res.bucket,
+                        mediaIsPrivateDraft: res.isPrivateDraft,
+                      });
+                      setNotice(
+                        res.isPrivateDraft
+                          ? 'Section image uploaded to private draft storage. Publish this section to make it live.'
+                          : 'Section image uploaded.'
+                      );
+                    } catch (err) {
+                      const msg = err instanceof Error ? err.message : 'Unable to upload section image.';
+                      setError(msg);
+                      throw new Error(msg);
+                    } finally {
+                      setUploadingKey(null);
+                    }
+                  }}
+                />
                 <input
                   value={activeSection.draft.mediaUrl || ''}
                   onChange={(e) =>
@@ -1126,21 +1155,49 @@ export function AdminHomepagePage() {
                                 placeholder="Image URL or upload privately"
                                 className="h-9 flex-1 border border-[rgba(243,237,226,0.16)] bg-[#0f0f11] px-2.5 text-[12px] text-[#f3ede2]"
                               />
-                              <label className="btn-outline-luxury inline-flex h-9 cursor-pointer items-center gap-1.5 px-3 text-[10px] uppercase tracking-[0.12em]">
-                                {uploadingKey === `item-${idx}` ? (
-                                  <Loader2 size={12} className="animate-spin" />
-                                ) : (
-                                  <Upload size={12} />
-                                )}
-                                <span>Upload Draft</span>
-                                <input
-                                  type="file"
-                                  accept="image/jpeg,image/png,image/webp,image/avif"
-                                  className="sr-only"
+                              <div className="w-full">
+                                <MediaDropzone
+                                  compact
                                   disabled={uploadingKey === `item-${idx}`}
-                                  onChange={(e) => handleUploadItemImage(idx, e.target.files?.[0])}
+                                  label="Drop item image, or browse"
+                                  hint="Target: form-fit-private-drafts/banners · Max 10 MB"
+                                  confirmLabel="Confirm & Upload"
+                                  onUploadFile={async (file, onProgress) => {
+                                    setUploadingKey(`item-${idx}`);
+                                    setError(null);
+                                    try {
+                                      const res = await uploadPublicImage({
+                                        file,
+                                        folder: 'banners',
+                                        ownerId: `home-${selectedKey}-${idx + 1}`,
+                                        quotaBytes: settings.storageQuotaBytes || 0,
+                                        usedBytes: 0,
+                                        visibility: 'draft',
+                                        onProgress,
+                                      });
+                                      if (res.isPrivateDraft && res.previewUrl) {
+                                        setSignedPreviews((prev) => ({
+                                          ...prev,
+                                          [res.storagePath]: res.previewUrl!,
+                                        }));
+                                      }
+                                      updateItem(idx, {
+                                        imageUrl: res.url,
+                                        imageStoragePath: res.storagePath,
+                                        imageBucket: res.bucket,
+                                        imageIsPrivateDraft: res.isPrivateDraft,
+                                      });
+                                      setNotice(`Item #${idx + 1} image uploaded to private draft storage.`);
+                                    } catch (err) {
+                                      const msg = err instanceof Error ? err.message : 'Unable to upload item image.';
+                                      setError(msg);
+                                      throw new Error(msg);
+                                    } finally {
+                                      setUploadingKey(null);
+                                    }
+                                  }}
                                 />
-                              </label>
+                              </div>
                             </div>
                           )}
                       </div>

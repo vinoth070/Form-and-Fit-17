@@ -17,7 +17,7 @@ import type { OrderRecord } from '../types/commerce';
 
 export function OrderConfirmationPage() {
   const { publicOrderNumber } = useParams<{ publicOrderNumber: string }>();
-  const { user, settings, isAnyStaff, clearLocalCart, refreshSettings } = useStore();
+  const { user, authReady, settings, isAnyStaff, clearLocalCart, refreshSettings } = useStore();
 
   const [order, setOrder] = useState<OrderRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,19 +42,29 @@ export function OrderConfirmationPage() {
   }, [settings.qrImageUrl]);
 
   useEffect(() => {
+    if (!authReady) return;
     if (!publicOrderNumber || !user) {
+      setOrder(null);
       setLoading(false);
       return;
     }
+    let active = true;
+    setLoading(true);
     fetchOrderByPublicNumber(publicOrderNumber, user.uid, isAnyStaff)
       .then((res) => {
+        if (!active) return;
         setOrder(res);
         if (res) setPaidAmount(String(res.totalInr));
       })
-      .finally(() => setLoading(false));
-  }, [publicOrderNumber, user, isAnyStaff]);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [publicOrderNumber, user, authReady, isAnyStaff]);
 
-  if (loading) {
+  if (!authReady || loading) {
     return (
       <div className="flex min-h-[65vh] items-center justify-center bg-[#080809] text-[#a69e90]">
         Loading order details...
@@ -69,9 +79,14 @@ export function OrderConfirmationPage() {
         <p className="mt-2 max-w-md text-[14px] text-[#a69e90]">
           Sign in with the account that placed this order to view payment instructions and status.
         </p>
-        <Link to="/account/orders" className="btn-champagne mt-6 inline-flex h-11 items-center px-6 text-[12px] font-semibold uppercase tracking-[0.12em]">
-          View My Orders
-        </Link>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          <Link to="/account/orders" className="btn-champagne inline-flex h-11 items-center px-6 text-[12px] font-semibold uppercase tracking-[0.12em]">
+            View My Orders
+          </Link>
+          <Link to="/collections" className="btn-outline-luxury inline-flex h-11 items-center px-6 text-[12px] font-semibold uppercase tracking-[0.12em]">
+            Shop Collections
+          </Link>
+        </div>
       </div>
     );
   }

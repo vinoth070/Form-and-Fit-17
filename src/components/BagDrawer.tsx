@@ -53,7 +53,7 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
 
   return (
     <div
-      className="fixed inset-0 z-[150] flex justify-end bg-black/70 backdrop-blur-[2px]"
+      className="ff-drawer-backdrop fixed inset-0 z-[150] flex justify-end bg-black/70 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="Shopping Bag"
@@ -61,7 +61,7 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-full w-full max-w-[430px] flex-col border-l border-[rgba(216,195,154,0.28)] bg-[#0b0b0d] text-[#f3ede2] shadow-[0_0_80px_rgba(0,0,0,0.8)]">
+      <div className="ff-drawer-panel flex h-full w-full max-w-[430px] flex-col border-l border-[rgba(216,195,154,0.28)] bg-[#0b0b0d] text-[#f3ede2] shadow-[0_0_80px_rgba(0,0,0,0.8)]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[rgba(243,237,226,0.12)] px-6 py-5">
           <div className="flex items-center gap-2.5">
@@ -88,7 +88,7 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
         {/* Items */}
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {enriched.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center text-center">
+            <div className="ff-empty-in flex h-full flex-col items-center justify-center text-center">
               <span className="text-[#d8c39a]/80">
                 <BackpackBagIcon size={32} />
               </span>
@@ -110,7 +110,7 @@ export function BagDrawer({ open, onClose }: { open: boolean; onClose: () => voi
               {enriched.map((item) => (
                 <li
                   key={item.id}
-                  className="flex gap-3.5 border-b border-[rgba(243,237,226,0.08)] pb-4 last:border-b-0"
+                  className="ff-panel-in flex gap-3.5 border-b border-[rgba(243,237,226,0.08)] pb-4 last:border-b-0"
                 >
                   <Link
                     to={item.product ? `/products/${item.product.slug}` : '/collections'}

@@ -87,7 +87,8 @@ function createRadialFloorTextures(maxAnisotropy: number): {
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;
   albedoCanvas.height = size;
-  const aCtx = albedoCanvas.getContext('2d')!;
+  const aCtx = albedoCanvas.getContext('2d');
+  if (!aCtx) throw new Error('2D canvas context unavailable for runway floor albedo texture.');
 
   const cx = size / 2;
   const cy = size / 2;
@@ -131,7 +132,8 @@ function createRadialFloorTextures(maxAnisotropy: number): {
   const roughCanvas = document.createElement('canvas');
   roughCanvas.width = size;
   roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d')!;
+  const rCtx = roughCanvas.getContext('2d');
+  if (!rCtx) throw new Error('2D canvas context unavailable for runway floor roughness texture.');
   const rGrad = rCtx.createRadialGradient(cx, cy, 12, cx, cy, size * 0.5);
   rGrad.addColorStop(0, '#5a5a5a'); // slightly satin center catching light
   rGrad.addColorStop(0.55, '#8c8c8c');
@@ -159,7 +161,8 @@ function createSoftShadowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D canvas context unavailable for runway shadow texture.');
   const grad = ctx.createRadialGradient(size / 2, size / 2, 10, size / 2, size / 2, size / 2);
   grad.addColorStop(0, 'rgba(0,0,0,0.68)');
   grad.addColorStop(0.5, 'rgba(0,0,0,0.28)');
@@ -175,6 +178,16 @@ export function mountRunwayBackdropScene(
   container: HTMLElement,
   initialPreset: LightingPreset = 'obsidian'
 ): RunwayBackdropController {
+  const probe = document.createElement('canvas');
+  const hasWebGl = Boolean(
+    probe.getContext('webgl2') ||
+      probe.getContext('webgl') ||
+      probe.getContext('experimental-webgl')
+  );
+  if (!hasWebGl) {
+    throw new Error('WebGL unavailable in this browser; using CSS studio runway backdrop fallback.');
+  }
+
   const isSoftwareGl = detectSoftwareGl();
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 

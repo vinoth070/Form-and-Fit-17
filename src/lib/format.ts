@@ -295,3 +295,203 @@ export function computeStockStatus(totalStock: number): 'in_stock' | 'low_stock'
   if (totalStock <= 5) return 'low_stock';
   return 'in_stock';
 }
+
+export function wrapGalleryIndex(index: number, length: number): number {
+  if (!Number.isFinite(length) || length <= 0) return 0;
+  return ((Math.trunc(index) % length) + length) % length;
+}
+
+export function escapeHtml(input: unknown): string {
+  const s = input === null || input === undefined ? '' : String(input);
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export interface ProductRatingSummary {
+  average: number;
+  count: number;
+}
+
+export function computeProductRatingMap(
+  reviews: Array<{ productId?: string; rating?: number; status?: string }>
+): Record<string, ProductRatingSummary> {
+  const acc: Record<string, { sum: number; count: number }> = {};
+  for (const r of reviews) {
+    if (r.status && r.status !== 'visible') continue;
+    const pid = typeof r.productId === 'string' ? r.productId.trim() : '';
+    const rating = Number(r.rating);
+    if (!pid || !Number.isFinite(rating) || rating < 1 || rating > 5) continue;
+    if (!acc[pid]) acc[pid] = { sum: 0, count: 0 };
+    acc[pid].sum += rating;
+    acc[pid].count += 1;
+  }
+  const out: Record<string, ProductRatingSummary> = {};
+  for (const [pid, v] of Object.entries(acc)) {
+    out[pid] = { average: v.sum / v.count, count: v.count };
+  }
+  return out;
+}
+
+export function buildOrdersPrintableHtml(
+  orders: OrderRecord[],
+  heading = 'FORM & FIT — Orders Report'
+): string {
+  const generated = escapeHtml(
+    new Intl.DateTimeFormat('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date())
+  );
+  const totalRevenue = orders.reduce((s, o) => s + (Number(o.totalInr) || 0), 0);
+
+  const cards = orders
+    .map((o) => {
+      const addr = o.shippingAddress;
+      const addrText = [
+        addr?.addressLine1,
+        addr?.addressLine2,
+        addr?.city,
+        addr?.district,
+        addr?.state,
+        addr?.postalCode,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const itemsHtml = (o.items || [])
+        .map((it) => {
+          const alt = [...(it.alterationTypes || []), it.alterationNote || '']
+            .filter(Boolean)
+            .join(' · ');
+          return `<tr>
+            <td>${escapeHtml(it.name)}${alt ? `<div class="sub">Alteration: ${escapeHtml(alt)}</div>` : ''}</td>
+            <td>${escapeHtml(it.size || 'Standard')}</td>
+            <td class="num">${escapeHtml(it.quantity)}</td>
+            <td class="num">${escapeHtml(formatInr(it.unitPriceInr))}</td>
+            <td class="num">${escapeHtml(formatInr(it.lineTotalInr))}</td>
+          </tr>`;
+        })
+        .join('');
+      return `<section class="order-card">
+        <div class="order-head">
+          <div>
+            <h2>${escapeHtml(o.publicOrderNumber)}</h2>
+            <p class="muted">${escapeHtml(formatDateTime(o.createdAt))} · ${escapeHtml(o.paymentMethod.replace(/_/g, ' ').toUpperCase())}</p>
+          </div>
+          <div class="badges">
+            <span class="badge">${escapeHtml(PAYMENT_STATUS_LABEL[o.paymentStatus] || o.paymentStatus)}</span>
+            <span class="badge">${escapeHtml(ORDER_STATUS_LABEL[o.orderStatus] || o.orderStatus)}</span>
+          </div>
+        </div>
+        <div class="meta-grid">
+          <div>
+            <div class="label">Customer</div>
+            <div>${escapeHtml(o.customerName)} · ${escapeHtml(o.customerPhone)}</div>
+            ${o.customerEmail ? `<div class="muted">${escapeHtml(o.customerEmail)}</div>` : ''}
+          </div>
+          <div>
+            <div class="label">Delivery Address</div>
+            <div>${escapeHtml(addrText || '—')}</div>
+            ${o.estimatedDeliveryText ? `<div class="muted">Est: ${escapeHtml(o.estimatedDeliveryText)}</div>` : ''}
+          </div>
+        </div>
+        <table>
+          <thead><tr><th>Item</th><th>Size</th><th class="num">Qty</th><th class="num">Unit</th><th class="num">Total</th></tr></thead>
+          <tbody>${itemsHtml}</tbody>
+        </table>
+        <div class="totals">
+          ${o.latestUtr ? `<div>UTR: <strong>${escapeHtml(o.latestUtr)}</strong></div>` : '<div></div>'}
+          <div class="num">
+            ${(o.discountInr || 0) > 0 ? `<span class="muted">Discount: −${escapeHtml(formatInr(o.discountInr))} · </span>` : ''}
+            <span class="muted">Shipping: ${escapeHtml(formatInr(o.shippingFeeInr || 0))} · </span>
+            <strong>Total: ${escapeHtml(formatInr(o.totalInr))}</strong>
+          </div>
+        </div>
+        ${o.alterationNote ? `<div class="note"><strong>Order Alteration Note:</strong> ${escapeHtml(o.alterationNote)}</div>` : ''}
+      </section>`;
+    })
+    .join('');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(heading)}</title>
+<style>
+  @page { size: A4; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #161618; margin: 0; font-size: 11px; line-height: 1.4; }
+  .doc-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #161618; padding-bottom: 8px; margin-bottom: 14px; }
+  .brand { font-size: 18px; font-weight: 700; letter-spacing: 0.14em; }
+  .doc-sub { font-size: 10px; color: #555; letter-spacing: 0.08em; text-transform: uppercase; }
+  .summary { font-size: 11px; color: #333; margin-bottom: 12px; }
+  .order-card { border: 1px solid #d4d4d8; padding: 10px 12px; margin-bottom: 12px; page-break-inside: avoid; break-inside: avoid; }
+  .order-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e4e4e7; padding-bottom: 6px; margin-bottom: 6px; }
+  h2 { margin: 0; font-size: 13px; }
+  p { margin: 2px 0 0; }
+  .muted { color: #52525b; font-size: 10px; }
+  .label { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #52525b; margin-bottom: 2px; }
+  .badges { display: flex; gap: 6px; }
+  .badge { border: 1px solid #a1a1aa; padding: 2px 6px; font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  th, td { border-bottom: 1px solid #e4e4e7; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #f4f4f5; font-size: 9px; text-transform: uppercase; letter-spacing: 0.08em; }
+  .num { text-align: right; white-space: nowrap; }
+  .sub { font-size: 9.5px; color: #713f12; margin-top: 2px; }
+  .totals { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11px; }
+  .note { margin-top: 6px; padding: 5px 8px; background: #fafafa; border-left: 2px solid #854d0e; font-size: 10px; }
+  @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+</style>
+</head>
+<body>
+  <header class="doc-head">
+    <div>
+      <div class="brand">FORM &amp; FIT</div>
+      <div class="doc-sub">Men's Wear · ${escapeHtml(heading)}</div>
+    </div>
+    <div class="muted">Generated ${generated}</div>
+  </header>
+  <div class="summary">${escapeHtml(orders.length)} order(s) · Total Value: <strong>${escapeHtml(formatInr(totalRevenue))}</strong></div>
+  ${cards || '<p>No orders included in this export.</p>'}
+</body>
+</html>`;
+}
+
+export function exportOrdersPdfReport(orders: OrderRecord[], heading?: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const html = buildOrdersPrintableHtml(orders, heading);
+  // Render inside a hidden sandbox-free same-origin iframe to avoid window.open popups blocked in iframes.
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const frameDoc = iframe.contentDocument || iframe.contentWindow?.document;
+  if (!frameDoc || !iframe.contentWindow) {
+    iframe.remove();
+    return false;
+  }
+  frameDoc.open();
+  frameDoc.write(html);
+  frameDoc.close();
+  window.setTimeout(() => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      window.setTimeout(() => iframe.remove(), 1500);
+    }
+  }, 120);
+  return true;
+}

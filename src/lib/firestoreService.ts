@@ -301,6 +301,31 @@ export async function fetchPublishedProducts(): Promise<ProductRecord[]> {
   }
 }
 
+export function subscribePublishedProducts(
+  onUpdate: (products: ProductRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'products'),
+    where('isPublished', '==', true),
+    where('isArchived', '==', false),
+    limit(120)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<ProductRecord, 'id'>) }))
+        .filter((p) => p.isPublished === true && p.isArchived === false);
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Live published products listener failed:', err);
+      onError?.(err);
+    }
+  );
+}
+
 export async function fetchAllProductsAdmin(): Promise<ProductRecord[]> {
   try {
     const snap = await getDocs(query(collection(db, 'products'), limit(200)));
@@ -1491,6 +1516,54 @@ export async function fetchOrderTimeline(orderId: string, isStaff = false): Prom
   }
 }
 
+export function subscribeOrderDoc(
+  orderId: string,
+  onUpdate: (order: OrderRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'orders', orderId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate({ id: snap.id, ...(snap.data() as Omit<OrderRecord, 'id'>) });
+    },
+    (err) => {
+      console.warn('Live order listener failed:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeOrderTimeline(
+  orderId: string,
+  isStaff: boolean,
+  onUpdate: (events: OrderTimelineEvent[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const col = collection(db, 'orders', orderId, 'timeline');
+  const q = isStaff ? query(col, limit(80)) : query(col, where('visibleToCustomer', '==', true), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const seen = new Set<string>();
+      const list: OrderTimelineEvent[] = [];
+      for (const d of snap.docs) {
+        if (seen.has(d.id)) continue;
+        seen.add(d.id);
+        list.push({ id: d.id, ...(d.data() as Omit<OrderTimelineEvent, 'id'>) });
+      }
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Live order timeline listener failed:', err);
+      onError?.(err);
+    }
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Manual UPI UTR Submission (Customer) & Verification (Admin/Order Staff)
 // ---------------------------------------------------------------------------
@@ -1628,6 +1701,23 @@ export async function fetchAllOrdersAdmin(): Promise<OrderRecord[]> {
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'orders');
   }
+}
+
+export function subscribeAllOrdersAdmin(
+  onUpdate: (orders: OrderRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, 'orders'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) })));
+    },
+    (err) => {
+      console.warn('Live admin orders listener failed:', err);
+      onError?.(err);
+    }
+  );
 }
 
 export async function fetchAllPaymentSubmissionsAdmin(): Promise<PaymentSubmissionRecord[]> {
@@ -2303,6 +2393,56 @@ export async function fetchVisibleProductReviews(productId: string): Promise<Pro
   }
 }
 
+export function subscribeVisibleProductReviews(
+  productId: string,
+  onUpdate: (reviews: ProductReviewRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'productReviews'),
+    where('productId', '==', productId),
+    where('status', '==', 'visible'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReviewRecord, 'id'>) }));
+      list.sort((a, b) => {
+        const aMs = (a.createdAt as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
+        const bMs = (b.createdAt as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
+        return bMs - aMs;
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Live product reviews listener failed:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeVisibleProductReviewsSummary(
+  onUpdate: (reviews: ProductReviewRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, 'productReviews'),
+    where('status', '==', 'visible'),
+    limit(300)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onUpdate(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReviewRecord, 'id'>) })));
+    },
+    (err) => {
+      console.warn('Live reviews summary listener failed:', err);
+      onError?.(err);
+    }
+  );
+}
+
 export async function fetchEligibleDeliveredOrderForReview(
   uid: string,
   productId: string
@@ -2433,6 +2573,39 @@ export async function moderateReviewAdmin(
       entityType: 'productReview',
       entityId: reviewId,
       summary: `Marked review ${reviewId} as ${status}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `productReviews/${reviewId}`);
+  }
+}
+
+export async function replyToReviewAdmin(
+  reviewId: string,
+  replyText: string,
+  repliedByLabel = 'FORM & FIT'
+): Promise<void> {
+  const cleaned = replyText.trim();
+  if (!cleaned) {
+    throw new Error('Please enter a reply before sending.');
+  }
+  if (cleaned.length > 600) {
+    throw new Error('Reply must be 600 characters or fewer.');
+  }
+  const safeAuthor = (auth.currentUser?.displayName || auth.currentUser?.email || repliedByLabel || 'FORM & FIT')
+    .trim()
+    .slice(0, 160);
+  try {
+    await updateDoc(doc(db, 'productReviews', reviewId), {
+      adminReply: cleaned,
+      adminRepliedBy: safeAuthor,
+      adminRepliedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      action: 'REVIEW_REPLY',
+      entityType: 'productReview',
+      entityId: reviewId,
+      summary: `Published store-owner reply on review ${reviewId}`,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `productReviews/${reviewId}`);
@@ -2598,7 +2771,7 @@ export async function saveCustomRunwayAdmin(
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required.');
   const id = existingId || generateId('rwy');
-  const payload = {
+  const payload: Record<string, unknown> = {
     name: String(input.name || 'New Runway').trim().slice(0, 120),
     description: String(input.description || '').trim().slice(0, 600),
     status: input.status === 'published' ? 'published' : 'draft',
@@ -2610,7 +2783,20 @@ export async function saveCustomRunwayAdmin(
     updatedAt: serverTimestamp(),
   };
 
-  if (payload.status === 'published' && payload.models.length === 0) {
+  if (Array.isArray(input.sections)) {
+    payload.sections = input.sections.slice(0, 20).map((sec, idx) => ({
+      id: String(sec.id || `sec_${idx + 1}`).slice(0, 64),
+      title: String(sec.title || `Section ${idx + 1}`).trim().slice(0, 120),
+      description: String(sec.description || '').trim().slice(0, 400),
+      enabled: sec.enabled !== false,
+      sortOrder: typeof sec.sortOrder === 'number' ? sec.sortOrder : idx + 1,
+    }));
+  }
+  if (input.publishedFromId && /^[a-zA-Z0-9_-]+$/.test(input.publishedFromId)) {
+    payload.publishedFromId = input.publishedFromId.slice(0, 128);
+  }
+
+  if (payload.status === 'published' && (payload.models as unknown[]).length === 0) {
     throw new Error('Add at least one runway model before publishing a custom runway.');
   }
 

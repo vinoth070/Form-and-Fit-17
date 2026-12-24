@@ -199,6 +199,12 @@ export function AccountPage() {
             <p className="m-0 mt-1 text-[13px] text-[#a69e90]">{user.email}</p>
           </div>
           <div className="flex flex-wrap gap-2.5">
+            <Link
+              to="/collections"
+              className="btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] font-medium uppercase tracking-[0.12em]"
+            >
+              <span>Shop Collections</span>
+            </Link>
             {isAnyStaff && (
               <Link
                 to="/admin"

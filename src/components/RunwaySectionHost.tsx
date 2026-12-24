@@ -100,8 +100,18 @@ export function RunwaySectionHost({
 
   const activeCustomModels = useMemo(() => {
     if (!customRunway || customRunway.status !== 'published') return [];
+    const disabledSections = new Set(
+      (customRunway.sections || [])
+        .filter((s) => s.enabled === false)
+        .map((s) => s.id)
+    );
     return [...(customRunway.models || [])]
-      .filter((m) => Boolean(m.modelImageUrl))
+      .filter((m) => {
+        if (!m.modelImageUrl) return false;
+        if (m.enabled === false) return false;
+        if (m.sectionId && disabledSections.has(m.sectionId)) return false;
+        return true;
+      })
       .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
   }, [customRunway]);
 
@@ -221,7 +231,7 @@ export function RunwaySectionHost({
         showDetails: model.showDetails !== false,
       };
     });
-  }, [hostModels, products]);
+  }, [activeCustomModels, hostModels, products]);
 
   const looksRef = useRef(looks);
   looksRef.current = looks;

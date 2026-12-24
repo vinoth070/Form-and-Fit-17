@@ -34,7 +34,9 @@ service cloud.firestore {
     }
 
     function isBootstrappedOwner() {
-      return isEmailVerified() && request.auth.token.email == 'formandfit17@gmail.com';
+      return isEmailVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'formandfit17@gmail.com';
     }
 
     function staffRoleDoc(uid) {
@@ -751,8 +753,12 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isValidId(reviewId) && (canManageCatalogue() || isAdminOrOwner()) &&
         incoming().status in ['visible', 'hidden', 'flagged'] &&
+        isOptStr(incoming(), 'adminNote', 400) &&
+        isOptStr(incoming(), 'adminReply', 600) &&
+        isOptStr(incoming(), 'adminRepliedBy', 160) &&
+        (!('adminRepliedAt' in incoming()) || incoming().adminRepliedAt == null || incoming().adminRepliedAt == request.time || incoming().adminRepliedAt == existing().adminRepliedAt) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'adminReply', 'adminRepliedBy', 'adminRepliedAt', 'updatedAt']);
       allow delete: if isValidId(reviewId) && isAdminOrOwner();
     }
 
@@ -782,18 +788,21 @@ service cloud.firestore {
 
     // Host CMS: Custom New Runway Configurations (Public read ONLY when published)
     match /customRunways/{runwayId} {
-      allow get: if isValidId(runwayId) && (existing().status == 'published' || canManageCatalogue() || isAnyStaff());
-      allow list: if existing().status == 'published' || canManageCatalogue() || isAnyStaff();
+      // Staff/owner check runs BEFORE existing().status so unfiltered admin list queries never hit resource.data errors
+      allow get: if isValidId(runwayId) && (canManageCatalogue() || isAnyStaff() || existing().status == 'published');
+      allow list: if canManageCatalogue() || isAnyStaff() || existing().status == 'published';
       allow create, update: if isValidId(runwayId) && canManageCatalogue() &&
         incoming().keys().hasAll(['name', 'status', 'spacing', 'depth', 'autoplay', 'models', 'updatedAt']) &&
-        incoming().keys().hasOnly(['name', 'description', 'status', 'spacing', 'depth', 'autoplay', 'models', 'createdAt', 'updatedAt', 'updatedBy']) &&
+        incoming().keys().hasOnly(['name', 'description', 'status', 'spacing', 'depth', 'autoplay', 'sections', 'models', 'publishedFromId', 'createdAt', 'updatedAt', 'updatedBy']) &&
         isStr(incoming().name, 2, 120) &&
         isOptStr(incoming(), 'description', 600) &&
         incoming().status in ['draft', 'published'] &&
         (incoming().spacing is int || incoming().spacing is float) && incoming().spacing >= 120 && incoming().spacing <= 900 &&
         (incoming().depth is int || incoming().depth is float) && incoming().depth >= 0 && incoming().depth <= 600 &&
         incoming().autoplay is bool &&
+        (!('sections' in incoming()) || incoming().sections == null || (incoming().sections is list && incoming().sections.size() <= 20)) &&
         incoming().models is list && incoming().models.size() <= 20 &&
+        isOptStr(incoming(), 'publishedFromId', 128) &&
         isOptStr(incoming(), 'updatedBy', 160) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(runwayId) && isAdminOrOwner();

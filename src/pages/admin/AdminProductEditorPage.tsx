@@ -1,6 +1,7 @@
 import { ArrowLeft, Eye, EyeOff, Lock, Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import {
   fetchAllCategoriesAdmin,
@@ -662,25 +663,73 @@ export function AdminProductEditorPage() {
               </span>
             </span>
           </div>
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadPct !== null ? 'pointer-events-none opacity-60' : 'cursor-pointer'}`}>
-              <Upload size={14} />
-              <span>{uploadPct !== null ? `${uploadLabel || 'Uploading'} · ${uploadPct}%` : 'Upload Image(s)'}</span>
-              <input
-                type="file"
-                multiple
-                disabled={uploadPct !== null}
-                accept="image/jpeg,image/png,image/webp,image/avif"
-                onChange={handleFileUpload}
-                className="sr-only"
-              />
-            </label>
-            <div className="flex flex-1 min-w-[260px] gap-2">
+          <div className="mt-4 space-y-3">
+            <MediaDropzone
+              multiple
+              allowReorder
+              disabled={uploadPct !== null}
+              label="Drag & drop product images here, or browse"
+              hint={`Target: ${
+                isEditing && form.isPublished && !form.isArchived
+                  ? 'form-fit-media/products (public)'
+                  : 'form-fit-private-drafts/products (private draft)'
+              } · JPEG, PNG, WEBP, AVIF · Max 10 MB each`}
+              onUploadFile={async (file, onProgress) => {
+                setError(null);
+                const targetVisibility: 'draft' | 'published' =
+                  isEditing && form.isPublished && !form.isArchived ? 'published' : 'draft';
+                const uploaded = await uploadPublicImage({
+                  file,
+                  folder: 'products',
+                  ownerId: id || 'new',
+                  onProgress: (pct) => {
+                    setUploadPct(pct);
+                    onProgress(pct);
+                  },
+                  quotaBytes: settings.storageQuotaBytes,
+                  usedBytes,
+                  visibility: targetVisibility,
+                });
+                setUsedBytes((prev) => prev + uploaded.sizeBytes);
+                if (uploaded.isPrivateDraft && uploaded.previewUrl) {
+                  setPreviewUrls((prev) => ({ ...prev, [uploaded.storagePath]: uploaded.previewUrl! }));
+                }
+                setImages((prev) => [
+                  ...prev,
+                  {
+                    url: uploaded.isPrivateDraft ? '' : uploaded.url,
+                    storagePath: uploaded.storagePath,
+                    bucket: uploaded.bucket,
+                    isPrivateDraft: uploaded.isPrivateDraft,
+                    alt: form.name || file.name,
+                    isPrimary: prev.length === 0,
+                    sortOrder: prev.length,
+                    sizeBytes: uploaded.sizeBytes,
+                    mimeType: uploaded.mimeType,
+                  },
+                ]);
+                setUploadPct(null);
+              }}
+              onBatchComplete={(ok, fail) => {
+                if (ok > 0) {
+                  const targetVisibility = isEditing && form.isPublished && !form.isArchived ? 'published' : 'draft';
+                  setNotice(
+                    targetVisibility === 'draft'
+                      ? `Uploaded ${ok} private draft image${ok === 1 ? '' : 's'} (form-fit-private-drafts/products). Save the product to link them.`
+                      : `Uploaded ${ok} public image${ok === 1 ? '' : 's'} to form-fit-media/products. Save the product to link them.`
+                  );
+                }
+                if (fail > 0) {
+                  setError(`${fail} image${fail === 1 ? '' : 's'} failed to upload. Use Retry above.`);
+                }
+              }}
+            />
+            <div className="flex flex-wrap gap-2">
               <input
                 placeholder="Or paste verified public https:// image URL"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                className="h-10 flex-1 border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2]"
+                className="h-10 flex-1 min-w-[240px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2]"
               />
               <button
                 type="button"

@@ -1,5 +1,5 @@
 import { Loader2, LocateFixed } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 export interface AddressFormValue {
   recipientName: string;
@@ -36,6 +36,19 @@ interface NominatimAddress {
   postcode?: string;
 }
 
+export function describeGeolocationError(code?: number): string {
+  switch (code) {
+    case 1:
+      return 'Location permission is blocked in your browser. Allow location access in site settings or enter your address manually below.';
+    case 2:
+      return 'Your device could not determine your current position right now. Please retry or enter your address manually.';
+    case 3:
+      return 'Location lookup timed out. Please tap Use My Live Location again or enter your address manually.';
+    default:
+      return 'Could not detect your location right now. You can enter your address manually below.';
+  }
+}
+
 export function AddressFormFields({
   value,
   onChange,
@@ -47,13 +60,17 @@ export function AddressFormFields({
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const locatingRef = useRef(false);
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   const patch = (updates: Partial<AddressFormValue>) => {
-    onChange({ ...value, ...updates });
+    onChange({ ...valueRef.current, ...updates });
   };
 
   const handleUseLiveLocation = () => {
-    if (!navigator.geolocation) {
+    if (locatingRef.current) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setLocationNotice({
         kind: 'err',
         text: 'Location access is not supported on this browser. Please enter your address manually.',
@@ -61,6 +78,7 @@ export function AddressFormFields({
       return;
     }
 
+    locatingRef.current = true;
     setLocating(true);
     setLocationNotice(null);
 
@@ -70,23 +88,28 @@ export function AddressFormFields({
         const lon = pos.coords.longitude;
         try {
           const ctrl = new AbortController();
-          const timer = window.setTimeout(() => ctrl.abort(), 8000);
-          const res = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
-              lat
-            )}&lon=${encodeURIComponent(lon)}&zoom=18&addressdetails=1`,
-            {
-              signal: ctrl.signal,
-              headers: { Accept: 'application/json' },
-            }
-          );
-          window.clearTimeout(timer);
+          const timer = window.setTimeout(() => ctrl.abort(), 9000);
+          let res: Response;
+          try {
+            res = await fetch(
+              `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+                lat
+              )}&lon=${encodeURIComponent(lon)}&zoom=18&addressdetails=1`,
+              {
+                signal: ctrl.signal,
+                headers: { Accept: 'application/json' },
+              }
+            );
+          } finally {
+            window.clearTimeout(timer);
+          }
 
           if (!res.ok) throw new Error('Reverse geocoding failed');
           const data = (await res.json()) as { address?: NominatimAddress };
           const a = data?.address;
           if (!a) throw new Error('No address returned');
 
+          const latest = valueRef.current;
           const streetLine = [a.house_number, a.road].filter(Boolean).join(', ');
           const areaLine = [a.neighbourhood, a.suburb].filter(Boolean).join(', ');
           const cityVal = a.city || a.town || a.village || '';
@@ -96,41 +119,44 @@ export function AddressFormFields({
             .slice(0, 6);
 
           patch({
-            addressLine1: streetLine || value.addressLine1,
-            addressLine2: areaLine || value.addressLine2,
-            city: cityVal || value.city,
-            district: districtVal || cityVal || value.district,
-            state: a.state || value.state || 'Tamil Nadu',
-            postalCode: pinDigits.length === 6 ? pinDigits : value.postalCode,
+            addressLine1: streetLine || latest.addressLine1,
+            addressLine2: areaLine || latest.addressLine2,
+            city: cityVal || latest.city,
+            district: districtVal || cityVal || latest.district,
+            state: a.state || latest.state || 'Tamil Nadu',
+            postalCode: pinDigits.length === 6 ? pinDigits : latest.postalCode,
           });
           setLocationNotice({
             kind: 'ok',
-            text: 'Address fields populated from your location. Please review and confirm your house/flat number and 6-digit PIN code.',
+            text: 'Address fields populated from your location. Please review your house/flat number and 6-digit PIN code.',
           });
         } catch {
+          const latest = valueRef.current;
           const coords = `GPS: ${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-          const nextInst = value.deliveryInstructions
-            ? value.deliveryInstructions.includes('GPS:')
-              ? value.deliveryInstructions.replace(/GPS:\s*-?\d+\.\d+,\s*-?\d+\.\d+/, coords)
-              : `${value.deliveryInstructions} (${coords})`
+          const nextInst = latest.deliveryInstructions
+            ? latest.deliveryInstructions.includes('GPS:')
+              ? latest.deliveryInstructions.replace(/GPS:\s*-?\d+\.\d+,\s*-?\d+\.\d+/, coords)
+              : `${latest.deliveryInstructions} (${coords})`
             : coords;
           patch({ deliveryInstructions: nextInst });
           setLocationNotice({
             kind: 'err',
-            text: 'Could not look up the street name automatically. GPS coordinates were saved to delivery instructions — please type your address and PIN below.',
+            text: 'Location permission granted, but street lookup was unavailable. GPS coordinates were saved to delivery instructions — please type your address and PIN below.',
           });
         } finally {
+          locatingRef.current = false;
           setLocating(false);
         }
       },
-      () => {
+      (geoErr) => {
         setLocationNotice({
           kind: 'err',
-          text: 'Location permission was declined or unavailable. You can enter your address manually below.',
+          text: describeGeolocationError(geoErr?.code),
         });
+        locatingRef.current = false;
         setLocating(false);
       },
-      { enableHighAccuracy: false, timeout: 9000 }
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 60000 }
     );
   };
 

@@ -428,6 +428,9 @@ export interface ProductReviewRecord {
   verifiedPurchase: boolean;
   status: 'visible' | 'hidden' | 'flagged';
   adminNote?: string;
+  adminReply?: string;
+  adminRepliedBy?: string;
+  adminRepliedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -483,8 +486,18 @@ export interface CustomRunwayPin {
   isPublished?: boolean;
 }
 
+export interface CustomRunwaySection {
+  id: string;
+  title: string;
+  description?: string;
+  enabled: boolean;
+  sortOrder: number;
+}
+
 export interface CustomRunwayModel {
   id: string;
+  sectionId?: string;
+  enabled?: boolean;
   number: string;
   name: string;
   alt: string;
@@ -506,7 +519,9 @@ export interface CustomRunwayConfig {
   spacing: number;
   depth: number;
   autoplay: boolean;
+  sections?: CustomRunwaySection[];
   models: CustomRunwayModel[];
+  publishedFromId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
   updatedBy?: string;

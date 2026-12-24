@@ -1,5 +1,6 @@
 import { Megaphone, Plus, Tag, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { MediaDropzone } from '../../components/MediaDropzone';
 import { useStore } from '../../context/StoreContext';
 import {
   deleteAnnouncementAdmin,
@@ -246,9 +247,7 @@ export function AdminAnnouncementsPage() {
     return <p className="text-[14px] text-rose-200">Catalogue or Admin permission required to manage announcements.</p>;
   }
 
-  const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadBannerFile = async (file: File, onProgress?: (pct: number) => void) => {
     setError(null);
     setNotice(null);
     setUploadingPct(0);
@@ -259,17 +258,21 @@ export function AdminAnnouncementsPage() {
         file,
         folder: 'banners',
         ownerId: form.title || 'banner',
-        onProgress: setUploadingPct,
+        onProgress: (pct) => {
+          setUploadingPct(pct);
+          onProgress?.(pct);
+        },
         quotaBytes: settings.storageQuotaBytes,
         usedBytes,
       });
       setForm((prev) => ({ ...prev, imageUrl: uploaded.url }));
       setNotice('Banner image uploaded to form-fit-media/banners. Click Publish to save.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Banner image upload failed.');
+      const msg = err instanceof Error ? err.message : 'Banner image upload failed.';
+      setError(msg);
+      throw new Error(msg);
     } finally {
       setUploadingPct(null);
-      e.target.value = '';
     }
   };
 
@@ -331,21 +334,26 @@ export function AdminAnnouncementsPage() {
           <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Description / Banner Text *</label>
           <input required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
         </div>
-        <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-3">
-          <label className={`btn-outline-luxury inline-flex h-10 items-center gap-2 px-4 text-[11px] uppercase tracking-[0.12em] ${uploadingPct !== null ? 'pointer-events-none opacity-55' : 'cursor-pointer'}`}>
-            <Upload size={14} />
-            <span>{uploadingPct !== null ? `Uploading ${uploadingPct}%` : 'Upload Banner Image'}</span>
-            <input type="file" disabled={uploadingPct !== null} accept="image/jpeg,image/png,image/webp,image/avif" onChange={handleBannerUpload} className="sr-only" />
-          </label>
-          <input
-            placeholder="Or paste public https:// banner image URL (optional)"
-            value={form.imageUrl}
-            onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-            className="h-10 flex-1 min-w-[220px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+        <div className="sm:col-span-2 lg:col-span-3 space-y-2.5">
+          <MediaDropzone
+            compact
+            disabled={uploadingPct !== null}
+            label="Drag & drop banner image, or browse"
+            hint="Target: form-fit-media/banners · Max 10 MB"
+            confirmLabel="Confirm & Upload"
+            onUploadFile={(file, onProgress) => uploadBannerFile(file, onProgress)}
           />
-          {form.imageUrl && (
-            <img src={form.imageUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-16 border border-[rgba(216,195,154,0.3)] object-cover" />
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              placeholder="Or paste public https:// banner image URL (optional)"
+              value={form.imageUrl}
+              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+              className="h-10 flex-1 min-w-[220px] border border-[rgba(243,237,226,0.2)] bg-[#141418] px-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
+            />
+            {form.imageUrl && (
+              <img src={form.imageUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-16 border border-[rgba(216,195,154,0.3)] object-cover" />
+            )}
+          </div>
         </div>
         <div>
           <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">Start Date</label>
