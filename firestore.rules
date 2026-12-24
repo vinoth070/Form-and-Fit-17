@@ -719,20 +719,32 @@ service cloud.firestore {
       allow delete: if isValidId(ticketId) && isAdminOrOwner();
     }
 
-    // Product Ratings & Reviews (Verified delivered orders ONLY; deterministic ID prevents duplicate reviews per user/product)
+    // Product Ratings & Reviews (Public read of visible reviews; any signed-in customer may create; verifiedPurchase strictly checked against delivered order)
     match /productReviews/{reviewId} {
-      allow get: if isValidId(reviewId) && (existing().status == 'visible' || isAnyStaff());
+      allow get: if isValidId(reviewId) && (
+        (isSignedIn() && resource == null) ||
+        existing().status == 'visible' ||
+        (isSignedIn() && existing().customerId == request.auth.uid) ||
+        isAnyStaff()
+      );
       allow list: if existing().status == 'visible' || isAnyStaff();
       allow create: if isValidId(reviewId) && isSignedIn() &&
-        incoming().keys().hasAll(['productId', 'productSlug', 'productName', 'orderId', 'customerId', 'customerName', 'rating', 'comment', 'verifiedPurchase', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['productId', 'productSlug', 'productName', 'customerId', 'customerName', 'rating', 'comment', 'verifiedPurchase', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['productId', 'productSlug', 'productName', 'orderId', 'customerId', 'customerName', 'rating', 'title', 'comment', 'verifiedPurchase', 'status', 'createdAt', 'updatedAt']) &&
         incoming().customerId == request.auth.uid &&
         isValidId(incoming().productId) &&
-        isValidId(incoming().orderId) &&
+        isStr(incoming().productSlug, 1, 160) &&
+        isStr(incoming().productName, 1, 160) &&
         reviewId == (incoming().productId + '_' + request.auth.uid) &&
-        exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
-        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
-        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.orderStatus == 'delivered' &&
-        incoming().verifiedPurchase == true &&
+        (
+          (incoming().verifiedPurchase == false && (!('orderId' in incoming()) || incoming().orderId == null || incoming().orderId == '')) ||
+          (incoming().verifiedPurchase == true &&
+            'orderId' in incoming() &&
+            isValidId(incoming().orderId) &&
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+            get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid &&
+            get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.orderStatus == 'delivered')
+        ) &&
         incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5 &&
         isStr(incoming().customerName, 2, 120) &&
         isStr(incoming().comment, 5, 1500) &&
@@ -759,6 +771,7 @@ service cloud.firestore {
         isStr(incoming().modelImageUrl, 1, 1000) &&
         (incoming().sortOrder is int || incoming().sortOrder is float) &&
         incoming().items is list && incoming().items.size() <= 12 &&
+        isOptBool(incoming(), 'showDetails') &&
         incoming().isPublished is bool &&
         incoming().isArchived is bool &&
         incoming().updatedAt == request.time;

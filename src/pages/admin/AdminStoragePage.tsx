@@ -1,4 +1,18 @@
-import { AlertTriangle, Download, ExternalLink, FolderOpen, HardDrive, RefreshCw, Search, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  HardDrive,
+  Lock,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
@@ -7,10 +21,15 @@ import {
   deleteStorageObjectByPath,
   fetchAllAnnouncementsAdmin,
   fetchAllCategoriesAdmin,
+  fetchAllHomepageDraftsAdmin,
   fetchAllProductsAdmin,
+  fetchAllRunwayModelsAdmin,
   fetchMediaAssetsAdmin,
+  fetchPublishedHomepageSections,
   fetchSupabaseStorageUsage,
+  migrateDraftOnlyProductImageToPrivateAdmin,
   SUPABASE_MEDIA_BUCKET,
+  SUPABASE_PRIVATE_DRAFT_BUCKET,
   uploadPublicImage,
   type SupabaseStorageUsageResponse,
 } from '../../lib/firestoreService';
@@ -18,8 +37,12 @@ import { downloadCsv, formatBytes, formatDateTime, safeTimestampMs } from '../..
 import type {
   AnnouncementRecord,
   CategoryRecord,
+  HomepageDraftRecord,
+  HomepagePublishedRecord,
+  HomepageSectionContent,
   MediaAssetRecord,
   ProductRecord,
+  RunwayModelRecord,
   StorageFolder,
 } from '../../types/commerce';
 
@@ -38,6 +61,7 @@ interface DisplayMediaRow {
   key: string;
   assetId: string | null;
   bucket: string;
+  isPrivate: boolean;
   storagePath: string;
   publicUrl: string;
   folder: StorageFolder;
@@ -49,6 +73,11 @@ interface DisplayMediaRow {
   uploadedBy: string;
   timestamp: unknown;
   source: 'supabase_live' | 'registry';
+}
+
+interface MediaReferenceEntry {
+  label: string;
+  kind: 'draft_product' | 'published_product' | 'public_other' | 'draft_cms';
 }
 
 function ownerTypeToFolder(ownerType: MediaAssetRecord['ownerType'], storagePath: string): StorageFolder {
@@ -82,22 +111,42 @@ function formatMbAndGb(bytes: number): string {
   return `${mb.toFixed(mb >= 10 ? 1 : 2)} MB · ${gb.toFixed(gb >= 1 ? 2 : 3)} GB`;
 }
 
+function collectHomepageContentMedia(content: HomepageSectionContent | undefined): string[] {
+  if (!content) return [];
+  const refs: string[] = [];
+  if (content.mediaUrl) refs.push(content.mediaUrl);
+  if (content.mediaStoragePath) refs.push(content.mediaStoragePath);
+  if (content.videoUrl) refs.push(content.videoUrl);
+  for (const item of content.items || []) {
+    if (item.imageUrl) refs.push(item.imageUrl);
+    if (item.imageStoragePath) refs.push(item.imageStoragePath);
+  }
+  return refs;
+}
+
 export function AdminStoragePage() {
   const { settings } = useStore();
   const [assets, setAssets] = useState<MediaAssetRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [runwayModels, setRunwayModels] = useState<RunwayModelRecord[]>([]);
+  const [homepageDrafts, setHomepageDrafts] = useState<HomepageDraftRecord[]>([]);
+  const [homepagePublished, setHomepagePublished] = useState<HomepagePublishedRecord[]>([]);
   const [liveUsage, setLiveUsage] = useState<SupabaseStorageUsageResponse | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [q, setQ] = useState('');
+  const [bucketFilter, setBucketFilter] = useState<'all' | 'public' | 'private'>('all');
   const [folderFilter, setFolderFilter] = useState<'all' | StorageFolder | 'unused'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'largest' | 'smallest'>('newest');
   const [uploadFolder, setUploadFolder] = useState<StorageFolder>('products');
+  const [uploadVisibility, setUploadVisibility] = useState<'draft' | 'published'>('draft');
   const [uploadingPct, setUploadingPct] = useState<number | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [migratingKey, setMigratingKey] = useState<string | null>(null);
+  const [migratingAll, setMigratingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
@@ -108,11 +157,14 @@ export function AdminStoragePage() {
     else setLoading(true);
     setUsageError(null);
     try {
-      const [a, p, c, anns, usageRes] = await Promise.all([
+      const [a, p, c, anns, rm, hpDrafts, hpPub, usageRes] = await Promise.all([
         fetchMediaAssetsAdmin(),
         fetchAllProductsAdmin(),
         fetchAllCategoriesAdmin(),
         fetchAllAnnouncementsAdmin(),
+        fetchAllRunwayModelsAdmin().catch(() => [] as RunwayModelRecord[]),
+        fetchAllHomepageDraftsAdmin().catch(() => [] as HomepageDraftRecord[]),
+        fetchPublishedHomepageSections().catch(() => [] as HomepagePublishedRecord[]),
         fetchSupabaseStorageUsage().catch((err: unknown) => {
           setUsageError(err instanceof Error ? err.message : 'Live Supabase usage unavailable.');
           return null;
@@ -122,6 +174,9 @@ export function AdminStoragePage() {
       setProducts(p);
       setCategories(c);
       setAnnouncements(anns);
+      setRunwayModels(rm);
+      setHomepageDrafts(hpDrafts);
+      setHomepagePublished(hpPub);
       setLiveUsage(usageRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load media library.');
@@ -135,12 +190,15 @@ export function AdminStoragePage() {
     load(false);
   }, [load]);
 
-  const linkedUrls = useMemo(() => {
-    const map = new Map<string, string[]>();
-    const addRef = (key: string, label: string) => {
+  const effectiveUploadVisibility: 'draft' | 'published' =
+    uploadFolder === 'payment-qr' ? 'published' : uploadVisibility;
+
+  const linkedRefs = useMemo(() => {
+    const map = new Map<string, MediaReferenceEntry[]>();
+    const addRef = (key: string, entry: MediaReferenceEntry) => {
       if (!key) return;
       if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(label);
+      map.get(key)!.push(entry);
     };
 
     for (const p of products) {
@@ -150,52 +208,111 @@ export function AdminStoragePage() {
         if (img.url) seen.add(img.url);
         if (img.storagePath) seen.add(img.storagePath);
       }
-      seen.forEach((u) => addRef(u, `Product: ${p.name}`));
+      const entry: MediaReferenceEntry = {
+        label: p.isPublished ? `Product: ${p.name}` : `Draft Product: ${p.name}`,
+        kind: p.isPublished ? 'published_product' : 'draft_product',
+      };
+      seen.forEach((u) => addRef(u, entry));
     }
+
     for (const c of categories) {
-      if (c.imageUrl) addRef(c.imageUrl, `Category: ${c.name}`);
+      if (c.imageUrl) addRef(c.imageUrl, { label: `Category: ${c.name}`, kind: 'public_other' });
     }
     for (const ann of announcements) {
-      if (ann.imageUrl) addRef(ann.imageUrl, `Banner: ${ann.title}`);
+      if (ann.imageUrl) addRef(ann.imageUrl, { label: `Banner: ${ann.title}`, kind: 'public_other' });
     }
-    if (settings.qrImageUrl) addRef(settings.qrImageUrl, 'Store Payment QR');
-    if (settings.qrStoragePath) addRef(settings.qrStoragePath, 'Store Payment QR');
-    return map;
-  }, [products, categories, announcements, settings.qrImageUrl, settings.qrStoragePath]);
+    if (settings.qrImageUrl) addRef(settings.qrImageUrl, { label: 'Store Payment QR', kind: 'public_other' });
+    if (settings.qrStoragePath) addRef(settings.qrStoragePath, { label: 'Store Payment QR', kind: 'public_other' });
 
-  const getRowRefs = useCallback(
-    (row: Pick<DisplayMediaRow, 'publicUrl' | 'storagePath'>): string[] => {
-      const results = new Set<string>();
-      for (const label of linkedUrls.get(row.publicUrl) || []) results.add(label);
-      for (const label of linkedUrls.get(row.storagePath) || []) results.add(label);
-      if (row.storagePath) {
-        linkedUrls.forEach((labels, key) => {
-          if (key.includes(row.storagePath)) {
-            labels.forEach((label) => results.add(label));
+    for (const rm of runwayModels) {
+      const kind: MediaReferenceEntry['kind'] = rm.isPublished && !rm.isArchived ? 'public_other' : 'draft_cms';
+      const label = rm.isPublished && !rm.isArchived ? `Runway Look ${rm.number}` : `Draft Runway Look ${rm.number}`;
+      const seen = new Set<string>();
+      if (rm.modelImageUrl) seen.add(rm.modelImageUrl);
+      if (rm.modelImageStoragePath) seen.add(rm.modelImageStoragePath);
+      for (const item of rm.items || []) {
+        if (item.image) seen.add(item.image);
+        if (item.imageStoragePath) seen.add(item.imageStoragePath);
+      }
+      seen.forEach((u) => addRef(u, { label, kind }));
+    }
+
+    for (const sec of homepagePublished) {
+      const seen = new Set(collectHomepageContentMedia(sec.content));
+      seen.forEach((u) => addRef(u, { label: `Homepage (Live): ${sec.label}`, kind: 'public_other' }));
+    }
+
+    for (const sec of homepageDrafts) {
+      const seen = new Set(collectHomepageContentMedia(sec.draft));
+      seen.forEach((u) => addRef(u, { label: `Homepage (Draft): ${sec.label}`, kind: 'draft_cms' }));
+    }
+
+    return map;
+  }, [products, categories, announcements, runwayModels, homepageDrafts, homepagePublished, settings.qrImageUrl, settings.qrStoragePath]);
+
+  const getRowRefEntries = useCallback(
+    (row: Pick<DisplayMediaRow, 'publicUrl' | 'storagePath'>): MediaReferenceEntry[] => {
+      const seen = new Set<string>();
+      const out: MediaReferenceEntry[] = [];
+      const pushList = (entries: MediaReferenceEntry[] | undefined) => {
+        if (!entries) return;
+        for (const e of entries) {
+          const sig = `${e.kind}::${e.label}`;
+          if (!seen.has(sig)) {
+            seen.add(sig);
+            out.push(e);
           }
+        }
+      };
+      pushList(linkedRefs.get(row.publicUrl));
+      pushList(linkedRefs.get(row.storagePath));
+      if (row.storagePath) {
+        linkedRefs.forEach((entries, key) => {
+          if (key.includes(row.storagePath)) pushList(entries);
         });
       }
-      return Array.from(results);
+      return out;
     },
-    [linkedUrls]
+    [linkedRefs]
   );
 
-  // Merge live Supabase objects (source of truth) with Firestore mediaAssets metadata.
+  const getRowRefs = useCallback(
+    (row: Pick<DisplayMediaRow, 'publicUrl' | 'storagePath'>): string[] =>
+      getRowRefEntries(row).map((e) => e.label),
+    [getRowRefEntries]
+  );
+
+  // Merge live Supabase objects from BOTH public and private draft buckets (deduplicated by bucket::path).
   const rows = useMemo<DisplayMediaRow[]>(() => {
+    const registryByKey = new Map<string, MediaAssetRecord>();
     const registryByPath = new Map<string, MediaAssetRecord>();
     for (const a of assets) {
-      registryByPath.set(a.storagePath, a);
+      registryByKey.set(`${a.bucket || SUPABASE_MEDIA_BUCKET}::${a.storagePath}`, a);
+      if (!registryByPath.has(a.storagePath)) registryByPath.set(a.storagePath, a);
     }
 
     if (liveUsage) {
-      const merged: DisplayMediaRow[] = liveUsage.objects.map((obj) => {
-        const reg = registryByPath.get(obj.path);
-        return {
-          key: obj.path,
+      const seenKeys = new Set<string>();
+      const merged: DisplayMediaRow[] = [];
+
+      const pushObj = (
+        obj: SupabaseStorageUsageResponse['objects'][number],
+        fallbackBucket: string,
+        fallbackPrivate: boolean
+      ) => {
+        const bucket = obj.bucket || fallbackBucket;
+        const rowKey = `${bucket}::${obj.path}`;
+        if (seenKeys.has(rowKey)) return;
+        seenKeys.add(rowKey);
+        const reg = registryByKey.get(rowKey) || registryByPath.get(obj.path);
+        const isPrivate = obj.isPrivate ?? fallbackPrivate;
+        merged.push({
+          key: rowKey,
           assetId: reg?.id || null,
-          bucket: liveUsage.bucket,
+          bucket,
+          isPrivate,
           storagePath: obj.path,
-          publicUrl: obj.publicUrl || reg?.publicUrl || '',
+          publicUrl: obj.publicUrl || (!isPrivate ? reg?.publicUrl || '' : ''),
           folder: obj.folder,
           ownerType: reg?.ownerType || folderToOwnerType(obj.folder),
           fileName: obj.name,
@@ -205,20 +322,35 @@ export function AdminStoragePage() {
           uploadedBy: reg?.uploadedBy || 'Supabase Storage',
           timestamp: reg?.createdAt || obj.updatedAt,
           source: 'supabase_live',
-        };
-      });
+        });
+      };
+
+      for (const obj of liveUsage.objects || []) {
+        pushObj(obj, liveUsage.bucket || SUPABASE_MEDIA_BUCKET, liveUsage.bucketPublic === false);
+      }
+      for (const obj of liveUsage.privateDraftObjects || []) {
+        pushObj(obj, liveUsage.privateDraftBucket || SUPABASE_PRIVATE_DRAFT_BUCKET, true);
+      }
       return merged;
     }
 
-    return assets.map((a) => {
+    const seenKeys = new Set<string>();
+    const out: DisplayMediaRow[] = [];
+    for (const a of assets) {
+      const bucket = a.bucket || SUPABASE_MEDIA_BUCKET;
+      const rowKey = `${bucket}::${a.storagePath}`;
+      if (seenKeys.has(rowKey)) continue;
+      seenKeys.add(rowKey);
+      const isPrivate = bucket === SUPABASE_PRIVATE_DRAFT_BUCKET;
       const folder = ownerTypeToFolder(a.ownerType, a.storagePath);
       const isImage =
         (a.mimeType || '').toLowerCase().startsWith('image/') ||
         /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(a.fileName || '');
-      return {
-        key: a.id,
+      out.push({
+        key: rowKey,
         assetId: a.id,
-        bucket: a.bucket,
+        bucket,
+        isPrivate,
         storagePath: a.storagePath,
         publicUrl: a.publicUrl,
         folder,
@@ -230,65 +362,168 @@ export function AdminStoragePage() {
         uploadedBy: a.uploadedBy || 'Admin',
         timestamp: a.createdAt,
         source: 'registry',
-      };
-    });
+      });
+    }
+    return out;
   }, [assets, liveUsage]);
 
+  const draftProducts = useMemo(
+    () => products.filter((p) => !p.isPublished),
+    [products]
+  );
+
+  // Public objects referenced EXCLUSIVELY by unpublished Draft products.
+  const draftOnlyPublicRows = useMemo(() => {
+    return rows.filter((r) => {
+      if (r.isPrivate || r.bucket === SUPABASE_PRIVATE_DRAFT_BUCKET) return false;
+      if (r.folder === 'payment-qr') return false;
+      const entries = getRowRefEntries(r);
+      if (entries.length === 0) return false;
+      const hasDraftProduct = entries.some((e) => e.kind === 'draft_product');
+      const hasAnyPublicRef = entries.some(
+        (e) => e.kind === 'published_product' || e.kind === 'public_other'
+      );
+      return hasDraftProduct && !hasAnyPublicRef;
+    });
+  }, [rows, getRowRefEntries]);
+
   const stats = useMemo(() => {
-    const usedBytes = liveUsage
+    const publicUsedBytes = liveUsage
       ? liveUsage.usedBytes
-      : rows.reduce((s, r) => s + (r.fileSizeBytes || 0), 0);
-    const fileCount = liveUsage ? liveUsage.fileCount : rows.length;
-    const imageCount = liveUsage
+      : rows.filter((r) => !r.isPrivate).reduce((s, r) => s + (r.fileSizeBytes || 0), 0);
+    const publicFileCount = liveUsage
+      ? liveUsage.fileCount
+      : rows.filter((r) => !r.isPrivate).length;
+    const publicImageCount = liveUsage
       ? liveUsage.imageCount
+      : rows.filter((r) => !r.isPrivate && r.isImage).length;
+
+    const privateUsedBytes = liveUsage
+      ? (liveUsage.privateDraftUsedBytes ?? 0)
+      : rows.filter((r) => r.isPrivate).reduce((s, r) => s + (r.fileSizeBytes || 0), 0);
+    const privateFileCount = liveUsage
+      ? (liveUsage.privateDraftFileCount ?? 0)
+      : rows.filter((r) => r.isPrivate).length;
+    const privateImageCount = liveUsage
+      ? (liveUsage.privateDraftImageCount ?? 0)
+      : rows.filter((r) => r.isPrivate && r.isImage).length;
+
+    const combinedUsedBytes = liveUsage
+      ? (liveUsage.combinedUsedBytes ?? publicUsedBytes + privateUsedBytes)
+      : publicUsedBytes + privateUsedBytes;
+    const combinedFileCount = liveUsage
+      ? (liveUsage.combinedFileCount ?? publicFileCount + privateFileCount)
+      : rows.length;
+    const combinedImageCount = liveUsage
+      ? (liveUsage.combinedImageCount ?? publicImageCount + privateImageCount)
       : rows.filter((r) => r.isImage).length;
 
     const folderBreakdown: Record<
       StorageFolder,
-      { count: number; imageCount: number; bytes: number; lastUpdated: string | null }
+      {
+        count: number;
+        imageCount: number;
+        bytes: number;
+        privateCount: number;
+        privateBytes: number;
+        lastUpdated: string | null;
+      }
     > = {
-      products: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      'payment-qr': { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      banners: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      categories: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      other: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+      products: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
+      'payment-qr': { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
+      banners: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
+      categories: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
+      other: { count: 0, imageCount: 0, bytes: 0, privateCount: 0, privateBytes: 0, lastUpdated: null },
     };
 
     if (liveUsage) {
       for (const f of STORAGE_FOLDERS) {
-        const src = liveUsage.byFolder[f.key];
+        const pub = liveUsage.byFolder[f.key];
+        const priv = liveUsage.privateDraftByFolder?.[f.key];
+        const pubMs = safeTimestampMs(pub?.lastUpdated);
+        const privMs = safeTimestampMs(priv?.lastUpdated);
+        const latestMs = Math.max(pubMs, privMs);
         folderBreakdown[f.key] = {
-          count: src?.count || 0,
-          imageCount: src?.imageCount || 0,
-          bytes: src?.bytes || 0,
-          lastUpdated: src?.lastUpdated || null,
+          count: (pub?.count || 0) + (priv?.count || 0),
+          imageCount: (pub?.imageCount || 0) + (priv?.imageCount || 0),
+          bytes: (pub?.bytes || 0) + (priv?.bytes || 0),
+          privateCount: priv?.count || 0,
+          privateBytes: priv?.bytes || 0,
+          lastUpdated: latestMs > 0 ? new Date(latestMs).toISOString() : null,
         };
       }
     } else {
       for (const r of rows) {
-        folderBreakdown[r.folder].count += 1;
-        if (r.isImage) folderBreakdown[r.folder].imageCount += 1;
-        folderBreakdown[r.folder].bytes += r.fileSizeBytes || 0;
+        const slot = folderBreakdown[r.folder];
+        slot.count += 1;
+        if (r.isImage) slot.imageCount += 1;
+        slot.bytes += r.fileSizeBytes || 0;
+        if (r.isPrivate) {
+          slot.privateCount += 1;
+          slot.privateBytes += r.fileSizeBytes || 0;
+        }
         const tsMs = safeTimestampMs(r.timestamp);
-        const curMs = safeTimestampMs(folderBreakdown[r.folder].lastUpdated);
+        const curMs = safeTimestampMs(slot.lastUpdated);
         if (tsMs > curMs) {
-          folderBreakdown[r.folder].lastUpdated = new Date(tsMs).toISOString();
+          slot.lastUpdated = new Date(tsMs).toISOString();
         }
       }
     }
 
-    const totalCapacityBytes =
+    // Actual Supabase organization plan quota (NEVER fall back to manually configured Store Settings quota).
+    const providerQuotaAvailable = Boolean(
+      liveUsage?.providerQuotaAvailable &&
+        liveUsage.providerQuotaBytes &&
+        liveUsage.providerQuotaBytes > 0
+    );
+    const providerQuotaBytes = providerQuotaAvailable
+      ? (liveUsage?.providerQuotaBytes ?? null)
+      : null;
+    const providerRemainingBytes =
+      providerQuotaBytes !== null ? Math.max(0, providerQuotaBytes - combinedUsedBytes) : null;
+    const providerIsOverQuota =
+      providerQuotaBytes !== null && combinedUsedBytes > providerQuotaBytes;
+    const providerUsagePercent =
+      providerQuotaBytes !== null && providerQuotaBytes > 0
+        ? Number(((combinedUsedBytes / providerQuotaBytes) * 100).toFixed(2))
+        : null;
+
+    // Manually configured Store Settings / env safety quota (strictly NOT Supabase billing capacity).
+    const manualQuotaBytes =
       liveUsage?.configuredQuotaBytes ??
       (settings.storageQuotaBytes > 0 ? settings.storageQuotaBytes : null);
-    const remainingBytes =
-      totalCapacityBytes !== null ? Math.max(0, totalCapacityBytes - usedBytes) : null;
-    const isOverQuota = totalCapacityBytes !== null && usedBytes > totalCapacityBytes;
-    const usagePercent =
-      totalCapacityBytes !== null && totalCapacityBytes > 0
-        ? Number(((usedBytes / totalCapacityBytes) * 100).toFixed(2))
+    const manualRemainingBytes =
+      manualQuotaBytes !== null ? Math.max(0, manualQuotaBytes - combinedUsedBytes) : null;
+    const manualIsOverQuota =
+      manualQuotaBytes !== null && combinedUsedBytes > manualQuotaBytes;
+    const manualUsagePercent =
+      manualQuotaBytes !== null && manualQuotaBytes > 0
+        ? Number(((combinedUsedBytes / manualQuotaBytes) * 100).toFixed(2))
         : null;
-    const unusedCount = rows.filter((r) => getRowRefs(r).length === 0).length;
-    const isFull = totalCapacityBytes !== null && usedBytes >= totalCapacityBytes;
+
+    // Strictest applicable limit for upload enforcement (actual Supabase limit wins when stricter or sole limit).
+    let effectiveLimitBytes: number | null = null;
+    let effectiveLimitSource: 'supabase_plan' | 'manual_quota' | null = null;
+    if (providerQuotaBytes !== null && manualQuotaBytes !== null) {
+      if (providerQuotaBytes <= manualQuotaBytes) {
+        effectiveLimitBytes = providerQuotaBytes;
+        effectiveLimitSource = 'supabase_plan';
+      } else {
+        effectiveLimitBytes = manualQuotaBytes;
+        effectiveLimitSource = 'manual_quota';
+      }
+    } else if (providerQuotaBytes !== null) {
+      effectiveLimitBytes = providerQuotaBytes;
+      effectiveLimitSource = 'supabase_plan';
+    } else if (manualQuotaBytes !== null) {
+      effectiveLimitBytes = manualQuotaBytes;
+      effectiveLimitSource = 'manual_quota';
+    }
+
+    const effectiveRemainingBytes =
+      effectiveLimitBytes !== null ? Math.max(0, effectiveLimitBytes - combinedUsedBytes) : null;
+    const unusedCount = rows.filter((r) => getRowRefEntries(r).length === 0).length;
+    const isFull = effectiveLimitBytes !== null && combinedUsedBytes >= effectiveLimitBytes;
 
     let lastUpdatedIso: string | null = liveUsage?.lastUpdated || liveUsage?.generatedAt || null;
     if (!lastUpdatedIso && rows.length > 0) {
@@ -301,31 +536,47 @@ export function AdminStoragePage() {
     }
 
     return {
-      usedBytes,
-      fileCount,
-      imageCount,
+      publicUsedBytes,
+      publicFileCount,
+      publicImageCount,
+      privateUsedBytes,
+      privateFileCount,
+      privateImageCount,
+      combinedUsedBytes,
+      combinedFileCount,
+      combinedImageCount,
       folderBreakdown,
-      totalCapacityBytes,
-      remainingBytes,
-      usagePercent,
+      providerQuotaAvailable,
+      providerQuotaBytes,
+      providerRemainingBytes,
+      providerIsOverQuota,
+      providerUsagePercent,
+      manualQuotaBytes,
+      manualRemainingBytes,
+      manualIsOverQuota,
+      manualUsagePercent,
+      effectiveLimitBytes,
+      effectiveLimitSource,
+      effectiveRemainingBytes,
       unusedCount,
       isFull,
-      isOverQuota,
       lastUpdatedIso,
     };
-  }, [liveUsage, rows, settings.storageQuotaBytes, getRowRefs]);
+  }, [liveUsage, rows, settings.storageQuotaBytes, getRowRefEntries]);
 
   const filtered = useMemo(() => {
     const term = q.trim().toLowerCase();
     return rows
       .filter((r) => {
+        if (bucketFilter === 'public' && r.isPrivate) return false;
+        if (bucketFilter === 'private' && !r.isPrivate) return false;
         if (folderFilter === 'unused') {
-          if (getRowRefs(r).length > 0) return false;
+          if (getRowRefEntries(r).length > 0) return false;
         } else if (folderFilter !== 'all' && r.folder !== folderFilter) {
           return false;
         }
         if (!term) return true;
-        return `${r.fileName} ${r.folder} ${r.mimeType} ${r.storagePath} ${r.uploadedBy}`
+        return `${r.fileName} ${r.bucket} ${r.folder} ${r.mimeType} ${r.storagePath} ${r.uploadedBy}`
           .toLowerCase()
           .includes(term);
       })
@@ -334,7 +585,7 @@ export function AdminStoragePage() {
         if (sortBy === 'smallest') return (a.fileSizeBytes || 0) - (b.fileSizeBytes || 0);
         return safeTimestampMs(b.timestamp) - safeTimestampMs(a.timestamp);
       });
-  }, [rows, q, folderFilter, sortBy, getRowRefs]);
+  }, [rows, q, bucketFilter, folderFilter, sortBy, getRowRefEntries]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -352,9 +603,14 @@ export function AdminStoragePage() {
       e.target.value = '';
       return;
     }
-    if (stats.totalCapacityBytes !== null && stats.usedBytes + file.size > stats.totalCapacityBytes) {
+    if (stats.effectiveLimitBytes !== null && stats.combinedUsedBytes + file.size > stats.effectiveLimitBytes) {
+      const avail = formatBytes(stats.effectiveRemainingBytes ?? 0);
+      const limitLabel =
+        stats.effectiveLimitSource === 'supabase_plan'
+          ? `your actual Supabase ${liveUsage?.providerPlan || ''} plan storage limit`.replace(/\s+/g, ' ')
+          : 'your manually configured store quota';
       setError(
-        `Upload blocked: "${file.name}" would exceed your configured storage capacity (${formatBytes(stats.totalCapacityBytes)}). Delete unused files or increase your capacity limit.`
+        `Upload blocked: "${file.name}" (${formatBytes(file.size)}) exceeds ${limitLabel} (${avail} remaining of ${formatBytes(stats.effectiveLimitBytes)}). Delete unused files to free space.`
       );
       e.target.value = '';
       return;
@@ -366,14 +622,14 @@ export function AdminStoragePage() {
         file,
         folder: uploadFolder,
         ownerId: uploadFolder,
+        visibility: effectiveUploadVisibility,
         onProgress: setUploadingPct,
-        quotaBytes: stats.totalCapacityBytes || 0,
-        usedBytes: stats.usedBytes,
+        quotaBytes: stats.effectiveLimitBytes || 0,
+        usedBytes: stats.combinedUsedBytes,
       });
-      setNotice(`Uploaded "${file.name}" to ${SUPABASE_MEDIA_BUCKET}/${uploaded.storagePath}. Refreshing live storage stats...`);
-      // Refresh strictly from real storage data (never fake local math).
+      setNotice(`Uploaded "${file.name}" to ${uploaded.bucket}/${uploaded.storagePath}. Refreshing live storage stats...`);
       await load(true);
-      setNotice(`Uploaded "${file.name}" to ${SUPABASE_MEDIA_BUCKET}/${uploaded.storagePath}. Storage usage refreshed.`);
+      setNotice(`Uploaded "${file.name}" to ${uploaded.bucket}/${uploaded.storagePath}. Live storage usage refreshed.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
@@ -401,15 +657,12 @@ export function AdminStoragePage() {
       if (row.assetId) {
         await deleteMediaAssetSafely(assetPayload);
       } else {
-        // Object exists in live Supabase bucket without a Firestore registry entry:
-        // delete securely via the shared deleteStorageObjectByPath helper (checks JSON + deleted: true).
         await deleteStorageObjectByPath(row.storagePath, row.publicUrl, row.bucket);
       }
       setPendingDeleteKey(null);
-      setNotice(`Deleted "${row.fileName}" from ${SUPABASE_MEDIA_BUCKET}. Refreshing live storage stats...`);
-      // Refresh strictly from real storage data (never fake local math).
+      setNotice(`Deleted "${row.fileName}" from ${row.bucket}. Refreshing live storage stats...`);
       await load(true);
-      setNotice(`Deleted "${row.fileName}" from ${SUPABASE_MEDIA_BUCKET}. Storage usage refreshed.`);
+      setNotice(`Deleted "${row.fileName}" from ${row.bucket}. Live storage usage refreshed.`);
     } catch (err) {
       setPendingDeleteKey(null);
       setError(err instanceof Error ? err.message : 'Storage deletion failed. Please retry.');
@@ -418,16 +671,71 @@ export function AdminStoragePage() {
     }
   };
 
+  const handleMigrateSingleDraft = async (row: DisplayMediaRow) => {
+    setError(null);
+    setNotice(null);
+    setMigratingKey(row.key);
+    try {
+      const res = await migrateDraftOnlyProductImageToPrivateAdmin({
+        storagePath: row.storagePath,
+        draftProducts,
+      });
+      await load(true);
+      setNotice(
+        `Moved "${row.fileName}" to ${res.bucket}/${res.storagePath} (${res.updatedProducts} draft product record(s) updated).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Could not move "${row.fileName}" to private drafts.`);
+    } finally {
+      setMigratingKey(null);
+    }
+  };
+
+  const handleMigrateAllDraftOnly = async () => {
+    if (draftOnlyPublicRows.length === 0) return;
+    setError(null);
+    setNotice(null);
+    setMigratingAll(true);
+    let moved = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    try {
+      for (const row of draftOnlyPublicRows) {
+        try {
+          await migrateDraftOnlyProductImageToPrivateAdmin({
+            storagePath: row.storagePath,
+            draftProducts,
+          });
+          moved += 1;
+        } catch (err) {
+          failed += 1;
+          errors.push(`${row.fileName}: ${err instanceof Error ? err.message : 'failed'}`);
+        }
+      }
+      await load(true);
+      if (failed === 0) {
+        setNotice(`Moved ${moved} draft-only image(s) to ${SUPABASE_PRIVATE_DRAFT_BUCKET}. Live storage usage refreshed.`);
+      } else {
+        setError(`Moved ${moved} image(s), ${failed} failed: ${errors.join(' | ')}`);
+      }
+    } finally {
+      setMigratingAll(false);
+    }
+  };
+
+  const primaryUsagePercent = stats.providerUsagePercent;
   const progressBarColor =
-    stats.usagePercent === null
+    primaryUsagePercent === null
       ? 'bg-[#d8c39a]'
-      : stats.usagePercent >= 100
+      : primaryUsagePercent >= 100
       ? 'bg-rose-500'
-      : stats.usagePercent >= 90
+      : primaryUsagePercent >= 90
       ? 'bg-rose-400'
-      : stats.usagePercent >= 80
+      : primaryUsagePercent >= 80
       ? 'bg-amber-400'
       : 'bg-[#d8c39a]';
+
+  const canMigrateToPrivate = liveUsage?.privateDraftBucketAvailable === true;
 
   return (
     <div className="space-y-6">
@@ -435,7 +743,7 @@ export function AdminStoragePage() {
         <div>
           <p className="m-0 inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[#d8c39a]">
             <HardDrive size={14} />
-            <span>Supabase Bucket · {SUPABASE_MEDIA_BUCKET}</span>
+            <span>Supabase Buckets · {SUPABASE_MEDIA_BUCKET} &amp; {SUPABASE_PRIVATE_DRAFT_BUCKET}</span>
           </p>
           <h1 className="mt-1 font-display text-[34px] font-normal text-[#f3ede2]">
             Media Library &amp; Storage
@@ -457,15 +765,15 @@ export function AdminStoragePage() {
             onClick={() =>
               downloadCsv(
                 'storage-inventory.csv',
-                ['FileName', 'Bucket', 'Folder', 'Path', 'MimeType', 'SizeBytes', 'PublicURL', 'UploadedBy', 'LinkedTo'],
+                ['FileName', 'Bucket', 'Visibility', 'Folder', 'Path', 'MimeType', 'SizeBytes', 'UploadedBy', 'LinkedTo'],
                 rows.map((r) => [
                   r.fileName,
                   r.bucket,
+                  r.isPrivate ? 'private' : 'public',
                   r.folder,
                   r.storagePath,
                   r.mimeType,
                   r.fileSizeBytes,
-                  r.publicUrl,
                   r.uploadedBy,
                   getRowRefs(r).join('; '),
                 ])
@@ -479,23 +787,38 @@ export function AdminStoragePage() {
         </div>
       </div>
 
-      {/* Capacity Threshold Warnings */}
-      {stats.usagePercent !== null && stats.usagePercent >= 100 && (
+      {/* Capacity Threshold Warnings (Actual Supabase Plan Limit) */}
+      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 100 && (
         <div role="alert" className="flex items-start gap-2.5 border border-rose-500/50 bg-rose-500/12 px-4 py-3 text-[13px] text-rose-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-          <span><strong>Storage capacity is full (100%).</strong> New uploads are blocked until unused files are deleted or your configured capacity is increased.</span>
+          <span>
+            <strong>Actual Supabase storage limit reached (100%).</strong> Combined usage across both buckets has reached your {liveUsage?.providerPlan || ''} plan allowance. New uploads are blocked until unused files are deleted.
+          </span>
         </div>
       )}
-      {stats.usagePercent !== null && stats.usagePercent >= 90 && stats.usagePercent < 100 && (
+      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 90 && stats.providerUsagePercent < 100 && (
         <div role="alert" className="flex items-start gap-2.5 border border-rose-400/45 bg-rose-500/10 px-4 py-3 text-[13px] text-rose-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-          <span><strong>Critical storage warning ({stats.usagePercent.toFixed(1)}% used).</strong> Only {formatBytes(stats.remainingBytes || 0)} remaining.</span>
+          <span>
+            <strong>Critical storage warning ({stats.providerUsagePercent.toFixed(1)}% of actual Supabase plan limit).</strong> Only {formatBytes(stats.providerRemainingBytes || 0)} remaining.
+          </span>
         </div>
       )}
-      {stats.usagePercent !== null && stats.usagePercent >= 80 && stats.usagePercent < 90 && (
+      {stats.providerUsagePercent !== null && stats.providerUsagePercent >= 80 && stats.providerUsagePercent < 90 && (
         <div role="alert" className="flex items-start gap-2.5 border border-amber-400/45 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-200">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-          <span><strong>Storage warning ({stats.usagePercent.toFixed(1)}% used).</strong> Consider deleting unused files to free capacity.</span>
+          <span>
+            <strong>Storage warning ({stats.providerUsagePercent.toFixed(1)}% of actual Supabase plan limit).</strong> Consider deleting unused files to free space.
+          </span>
+        </div>
+      )}
+      {/* Separate warning if the manually configured store quota (not Supabase plan) is hit */}
+      {stats.providerUsagePercent === null && stats.manualUsagePercent !== null && stats.manualUsagePercent >= 100 && (
+        <div role="alert" className="flex items-start gap-2.5 border border-amber-400/50 bg-amber-400/12 px-4 py-3 text-[13px] text-amber-100">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <span>
+            <strong>Manually Configured Store Quota reached (100%).</strong> Uploads are blocked by your manually set Store Settings limit (this is NOT your Supabase plan capacity).
+          </span>
         </div>
       )}
 
@@ -504,172 +827,272 @@ export function AdminStoragePage() {
         <div role="status" className="flex items-start gap-2.5 border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-[12.5px] text-amber-200">
           <ShieldAlert size={16} className="mt-0.5 shrink-0" />
           <div>
-            <strong>Preview Backend Unavailable:</strong> {usageError}{' '}
+            <strong>Live Storage API Unavailable:</strong> {usageError}{' '}
             <span className="text-amber-100/80">
-              No fake storage numbers are shown — deploy to Vercel with server env vars for live Supabase Storage usage, uploads, and deletion.
+              Showing Firestore media registry fallback only — deploy to Vercel with server env vars for live Supabase bucket totals, uploads, and deletion.
             </span>
           </div>
         </div>
       )}
 
       {/* Primary Storage Box Summary */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-5 sm:col-span-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
+        <div className="border border-[rgba(216,195,154,0.3)] bg-[#0f0f11] p-5 lg:col-span-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#d8c39a]">
-              {liveUsage ? 'Live Supabase Storage Box' : 'Tracked Media Registry'} · {SUPABASE_MEDIA_BUCKET}
+              {liveUsage ? 'Live Supabase Storage Box (Combined)' : 'Tracked Media Registry (Fallback)'}
             </p>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className={`border px-2 py-0.5 text-[10px] uppercase tracking-[0.1em] ${
-                  liveUsage?.bucketPublic === false
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : liveUsage?.bucketPublic === true
-                    ? 'border-amber-400/40 bg-amber-400/10 text-amber-200'
-                    : 'border-[rgba(243,237,226,0.16)] text-[#a69e90]'
-                }`}
-              >
-                {liveUsage?.bucketPublic === false
-                  ? 'Bucket: Private'
-                  : liveUsage?.bucketPublic === true
-                  ? 'Bucket: Public'
-                  : 'Visibility: Unknown'}
-              </span>
               <span className="border border-[rgba(243,237,226,0.16)] px-2 py-0.5 text-[10px] uppercase tracking-[0.1em] text-[#c7c0b3]">
                 Max file: 10 MB
               </span>
+              <span
+                className={`border px-2 py-0.5 text-[10px] uppercase tracking-[0.1em] ${
+                  stats.providerQuotaAvailable
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-400/40 bg-amber-400/10 text-amber-200'
+                }`}
+              >
+                {stats.providerQuotaAvailable
+                  ? `Supabase Plan: ${liveUsage?.providerPlan || 'Active'}${liveUsage?.providerQuotaIsIncludedLimit ? ' (Included)' : ''}`
+                  : 'Actual Supabase Plan Limit: Not Available'}
+              </span>
             </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {/* Primary Metrics — Strictly Actual Supabase Plan Capacity (NEVER manual 5 GB quota) */}
+          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div>
               <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
-                Configured Quota
+                Actual Supabase Storage Limit
               </p>
-              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
-                {stats.totalCapacityBytes !== null ? formatBytes(stats.totalCapacityBytes) : 'Not set'}
-              </p>
-              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
-                {stats.totalCapacityBytes !== null ? (
-                  formatMbAndGb(stats.totalCapacityBytes)
-                ) : (
-                  <Link to="/admin/settings" className="text-[#d8c39a] hover:underline">
-                    Set in Settings
-                  </Link>
-                )}
-              </p>
-            </div>
-            <div>
-              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Actual Used</p>
-              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
-                {formatBytes(stats.usedBytes)}
+              <p className={`m-0 mt-1 text-[17px] font-semibold tabular-nums ${stats.providerQuotaBytes !== null ? 'text-[#f3ede2]' : 'text-amber-200'}`}>
+                {stats.providerQuotaBytes !== null ? formatBytes(stats.providerQuotaBytes) : 'Not Available'}
               </p>
               <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
-                {formatMbAndGb(stats.usedBytes)}
+                {stats.providerQuotaBytes !== null
+                  ? formatMbAndGb(stats.providerQuotaBytes)
+                  : 'Billing plan not accessible'}
               </p>
             </div>
             <div>
-              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Remaining</p>
-              <p className={`m-0 mt-1 text-[17px] font-semibold tabular-nums ${stats.isOverQuota ? 'text-rose-300' : 'text-[#f3ede2]'}`}>
-                {stats.isOverQuota
-                  ? 'Over Quota'
-                  : stats.remainingBytes !== null
-                  ? formatBytes(stats.remainingBytes)
-                  : 'Unavailable'}
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
+                Actual Used (Both Buckets)
               </p>
-              {stats.remainingBytes !== null && !stats.isOverQuota && (
-                <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
-                  {formatMbAndGb(stats.remainingBytes)}
-                </p>
-              )}
+              <p className="m-0 mt-1 text-[17px] font-semibold text-[#f3ede2] tabular-nums">
+                {formatBytes(stats.combinedUsedBytes)}
+              </p>
+              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
+                {formatMbAndGb(stats.combinedUsedBytes)}
+              </p>
             </div>
             <div>
-              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Usage %</p>
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
+                Actual Remaining Storage
+              </p>
+              <p className={`m-0 mt-1 text-[17px] font-semibold tabular-nums ${stats.providerIsOverQuota ? 'text-rose-300' : stats.providerRemainingBytes !== null ? 'text-[#f3ede2]' : 'text-[#a69e90]'}`}>
+                {stats.providerIsOverQuota
+                  ? 'Over Limit'
+                  : stats.providerRemainingBytes !== null
+                  ? formatBytes(stats.providerRemainingBytes)
+                  : 'Not Available'}
+              </p>
+              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
+                {stats.providerRemainingBytes !== null && !stats.providerIsOverQuota
+                  ? formatMbAndGb(stats.providerRemainingBytes)
+                  : 'Requires actual Supabase limit'}
+              </p>
+            </div>
+            <div>
+              <p className="m-0 text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">
+                Actual Usage %
+              </p>
               <p className="m-0 mt-1 text-[17px] font-semibold text-[#d8c39a] tabular-nums">
-                {stats.usagePercent !== null ? `${stats.usagePercent.toFixed(1)}%` : '—'}
+                {stats.providerUsagePercent !== null ? `${stats.providerUsagePercent.toFixed(1)}%` : '—'}
               </p>
-              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b]">
-                {liveUsage?.quotaSource === 'env'
-                  ? 'Source: Env var'
-                  : liveUsage?.quotaSource === 'settings'
-                  ? 'Source: Settings'
-                  : 'Not Supabase billing'}
+              <p className="m-0 mt-0.5 text-[10px] text-[#7f786b] tabular-nums">
+                {stats.combinedFileCount} file{stats.combinedFileCount === 1 ? '' : 's'} · {stats.unusedCount} unused
               </p>
             </div>
           </div>
 
-          {/* Visual Storage Progress Bar */}
+          {/* Visual Progress Bar — strictly tracks Actual Supabase Storage Limit */}
           <div className="mt-4">
-            <div className="h-2 w-full overflow-hidden bg-[#1a1a1f]" role="progressbar" aria-valuenow={stats.usagePercent ?? 0} aria-valuemin={0} aria-valuemax={100}>
+            <div
+              className="h-2 w-full overflow-hidden bg-[#1a1a1f]"
+              role="progressbar"
+              aria-valuenow={primaryUsagePercent ?? 0}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
               <div
                 className={`h-full transition-all duration-300 ${progressBarColor}`}
                 style={{
-                  width: stats.usagePercent !== null ? `${Math.min(100, Math.max(0, stats.usagePercent))}%` : '0%',
+                  width: primaryUsagePercent !== null ? `${Math.min(100, Math.max(0, primaryUsagePercent))}%` : '0%',
                 }}
               />
             </div>
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7f786b]">
               <span>
-                {liveUsage
-                  ? liveUsage.quotaNote
-                  : 'Live Supabase usage requires Vercel /api/storage/usage route and server env vars. No quota is assumed.'}
+                {liveUsage?.providerQuotaNote ||
+                  'Actual Supabase Storage Limit: Not Available. Standard Storage keys cannot read organization billing plans. Add server-only SUPABASE_MANAGEMENT_ACCESS_TOKEN or check Supabase Dashboard → Organization Billing.'}
               </span>
               <span className="shrink-0 text-[#a69e90]">
                 Last updated: {stats.lastUpdatedIso ? formatDateTime(stats.lastUpdatedIso) : '—'}
               </span>
             </div>
-            {liveUsage?.bucketPublic === true && (
-              <p className="m-0 mt-1.5 text-[11px] text-amber-200/85">
-                Note: Bucket &ldquo;{SUPABASE_MEDIA_BUCKET}&rdquo; is public so published storefront images load fast. Objects linked only to Draft products may still be reachable by direct URL until migrated to a private bucket (see SQL migration 005).
+          </div>
+
+          {/* Separate Manually Configured Store Quota (explicitly NOT Supabase plan capacity) */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-[rgba(243,237,226,0.1)] bg-[#141418] px-4 py-3">
+            <div className="min-w-0">
+              <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#c7c0b3]">
+                Manually Configured Store Quota{' '}
+                <span className="font-normal text-[#7f786b]">
+                  ({liveUsage?.quotaSource === 'env' ? 'Env var' : stats.manualQuotaBytes !== null ? 'Store Settings' : 'Not set'})
+                </span>
               </p>
-            )}
+              <p className="m-0 mt-0.5 text-[11px] text-[#7f786b]">
+                This is a manually configured safety cap, NOT your actual Supabase organization plan capacity.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-[12px] tabular-nums">
+              <div className="text-right">
+                <p className="m-0 text-[10px] uppercase tracking-[0.1em] text-[#7f786b]">Manual Limit</p>
+                <p className="m-0 font-semibold text-[#f3ede2]">
+                  {stats.manualQuotaBytes !== null ? (
+                    formatBytes(stats.manualQuotaBytes)
+                  ) : (
+                    <Link to="/admin/settings" className="text-[#d8c39a] hover:underline">
+                      Not set
+                    </Link>
+                  )}
+                </p>
+              </div>
+              {stats.manualQuotaBytes !== null && (
+                <>
+                  <div className="text-right">
+                    <p className="m-0 text-[10px] uppercase tracking-[0.1em] text-[#7f786b]">Remaining vs Manual</p>
+                    <p className={`m-0 font-semibold ${stats.manualIsOverQuota ? 'text-rose-300' : 'text-[#c7c0b3]'}`}>
+                      {stats.manualIsOverQuota ? 'Exceeded' : formatBytes(stats.manualRemainingBytes ?? 0)}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="m-0 text-[10px] uppercase tracking-[0.1em] text-[#7f786b]">% of Manual</p>
+                    <p className="m-0 font-semibold text-[#c7c0b3]">
+                      {stats.manualUsagePercent !== null ? `${stats.manualUsagePercent.toFixed(1)}%` : '—'}
+                    </p>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Separate Bucket Breakdown */}
+          <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[rgba(243,237,226,0.08)] pt-4 sm:grid-cols-2">
+            <div className="border border-[rgba(243,237,226,0.1)] bg-[#141418] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="m-0 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#f3ede2]">
+                  {SUPABASE_MEDIA_BUCKET}
+                </p>
+                <span className="border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[9.5px] uppercase tracking-[0.1em] text-amber-200">
+                  {liveUsage?.bucketPublic === false ? 'Private' : 'Public'}
+                </span>
+              </div>
+              <p className="m-0 mt-1.5 text-[18px] font-semibold text-[#f3ede2] tabular-nums">
+                {formatBytes(stats.publicUsedBytes)}
+              </p>
+              <p className="m-0 mt-0.5 text-[11px] text-[#a69e90] tabular-nums">
+                {stats.publicFileCount} file{stats.publicFileCount === 1 ? '' : 's'} · {stats.publicImageCount} image{stats.publicImageCount === 1 ? '' : 's'} · Published media &amp; Payment QR
+              </p>
+            </div>
+
+            <div className="border border-[rgba(243,237,226,0.1)] bg-[#141418] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="m-0 inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#d8c39a]">
+                  <Lock size={12} />
+                  <span>{SUPABASE_PRIVATE_DRAFT_BUCKET}</span>
+                </p>
+                <span
+                  className={`border px-2 py-0.5 text-[9.5px] uppercase tracking-[0.1em] ${
+                    liveUsage?.privateDraftBucketAvailable === false
+                      ? 'border-rose-400/45 bg-rose-500/10 text-rose-200'
+                      : liveUsage?.privateDraftBucketIsPrivate === false
+                      ? 'border-rose-400/45 bg-rose-500/10 text-rose-200'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  }`}
+                >
+                  {liveUsage?.privateDraftBucketAvailable === false
+                    ? 'Missing'
+                    : liveUsage?.privateDraftBucketIsPrivate === false
+                    ? 'Misconfigured: Public'
+                    : 'Private'}
+                </span>
+              </div>
+              <p className="m-0 mt-1.5 text-[18px] font-semibold text-[#f3ede2] tabular-nums">
+                {formatBytes(stats.privateUsedBytes)}
+              </p>
+              <p className="m-0 mt-0.5 text-[11px] text-[#a69e90] tabular-nums">
+                {liveUsage?.privateDraftBucketAvailable === false
+                  ? 'Run SQL migration 005 to create private draft bucket'
+                  : `${stats.privateFileCount} file${stats.privateFileCount === 1 ? '' : 's'} · ${stats.privateImageCount} image${stats.privateImageCount === 1 ? '' : 's'} · Admin-only signed previews`}
+              </p>
+            </div>
           </div>
         </div>
 
-        <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">
-          <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">File &amp; Image Counts</p>
-          <p className="m-0 mt-2 font-display text-[32px] leading-none text-[#f3ede2] tabular-nums">
-            {stats.fileCount}
-          </p>
-          <p className="m-0 mt-1 text-[12px] text-[#a69e90]">Total uploaded files</p>
-          <dl className="m-0 mt-3 space-y-1 border-t border-[rgba(243,237,226,0.08)] pt-2.5 text-[12px] tabular-nums">
-            <div className="flex justify-between">
-              <dt className="text-[#a69e90]">Total Images</dt>
-              <dd className="m-0 text-[#f3ede2]">{stats.imageCount}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-[#a69e90]">Unused Files</dt>
-              <dd className="m-0 text-amber-200">{stats.unusedCount}</dd>
-            </div>
-            {liveUsage?.privateDraftBucketAvailable && (
-              <div className="flex justify-between">
-                <dt className="text-[#a69e90]">Private Drafts</dt>
-                <dd className="m-0 text-[#d8c39a]">
-                  {liveUsage.privateDraftFileCount ?? 0} · {formatBytes(liveUsage.privateDraftUsedBytes ?? 0)}
-                </dd>
-              </div>
-            )}
-          </dl>
-        </div>
-
+        {/* Upload Image Card */}
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-5">
           <p className="m-0 text-[10.5px] uppercase tracking-[0.16em] text-[#a69e90]">Upload Image</p>
           <p className="m-0 mt-1.5 text-[11.5px] text-[#7f786b]">
             JPEG, PNG, WEBP, AVIF · Max 10 MB/file.
           </p>
-          <div className="mt-3 flex flex-col gap-2">
-            <select
-              value={uploadFolder}
-              onChange={(e) => setUploadFolder(e.target.value as StorageFolder)}
-              className="h-9 border border-[rgba(243,237,226,0.18)] bg-[#141418] px-2.5 text-[12px] text-[#f3ede2]"
-              aria-label="Target storage folder"
-            >
-              {STORAGE_FOLDERS.map((folder) => (
-                <option key={folder.key} value={folder.key}>
-                  {folder.label} ({folder.key}/)
-                </option>
-              ))}
-            </select>
+          {stats.providerRemainingBytes !== null ? (
+            <p className="m-0 mt-1 text-[11px] text-[#d8c39a] tabular-nums">
+              Actual remaining: {formatBytes(stats.providerRemainingBytes)} ({formatMbAndGb(stats.providerRemainingBytes)})
+            </p>
+          ) : (
+            <p className="m-0 mt-1 text-[11px] text-[#a69e90] tabular-nums">
+              Actual remaining: Not Available
+              {stats.manualRemainingBytes !== null
+                ? ` · Manual quota left: ${formatBytes(stats.manualRemainingBytes)}`
+                : ''}
+            </p>
+          )}
+          <div className="mt-3 flex flex-col gap-2.5">
+            <div>
+              <label className="mb-1 block text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Folder</label>
+              <select
+                value={uploadFolder}
+                onChange={(e) => setUploadFolder(e.target.value as StorageFolder)}
+                className="h-9 w-full border border-[rgba(243,237,226,0.18)] bg-[#141418] px-2.5 text-[12px] text-[#f3ede2]"
+                aria-label="Target storage folder"
+              >
+                {STORAGE_FOLDERS.map((folder) => (
+                  <option key={folder.key} value={folder.key}>
+                    {folder.label} ({folder.key}/)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[10px] uppercase tracking-[0.12em] text-[#7f786b]">Visibility</label>
+              <select
+                value={effectiveUploadVisibility}
+                disabled={uploadFolder === 'payment-qr'}
+                onChange={(e) => setUploadVisibility(e.target.value as 'draft' | 'published')}
+                className="h-9 w-full border border-[rgba(243,237,226,0.18)] bg-[#141418] px-2.5 text-[12px] text-[#f3ede2] disabled:opacity-60"
+                aria-label="Target visibility bucket"
+              >
+                <option value="draft">Draft (Private bucket)</option>
+                <option value="published">Published (Public bucket)</option>
+              </select>
+              {uploadFolder === 'payment-qr' && (
+                <p className="m-0 mt-1 text-[10px] text-[#7f786b]">
+                  Payment QR stays in {SUPABASE_MEDIA_BUCKET}/payment-qr.
+                </p>
+              )}
+            </div>
             <label
               className={`btn-champagne inline-flex h-9 items-center justify-center gap-1.5 px-3 text-[11px] font-semibold uppercase tracking-[0.1em] ${
                 uploadingPct !== null || stats.isFull ? 'pointer-events-none opacity-55' : 'cursor-pointer'
@@ -697,8 +1120,83 @@ export function AdminStoragePage() {
               </div>
             )}
           </div>
+          <dl className="m-0 mt-4 space-y-1 border-t border-[rgba(243,237,226,0.08)] pt-3 text-[11.5px] tabular-nums">
+            <div className="flex justify-between">
+              <dt className="text-[#a69e90]">Combined Files</dt>
+              <dd className="m-0 text-[#f3ede2]">{stats.combinedFileCount}</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-[#a69e90]">Total Images</dt>
+              <dd className="m-0 text-[#f3ede2]">{stats.combinedImageCount}</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-[#a69e90]">Unused Files</dt>
+              <dd className="m-0 text-amber-200">{stats.unusedCount}</dd>
+            </div>
+          </dl>
         </div>
       </div>
+
+      {/* Draft Media Privacy Audit */}
+      {!loading && draftOnlyPublicRows.length === 0 ? (
+        <div className="flex items-start gap-2.5 border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-[12.5px] text-emerald-200">
+          <ShieldCheck size={16} className="mt-0.5 shrink-0" />
+          <span>
+            <strong>Draft Media Privacy Verified:</strong> No draft-only product images were detected inside the public bucket &ldquo;{SUPABASE_MEDIA_BUCKET}&rdquo;. Published storefront images and Payment QR remain unaffected.
+          </span>
+        </div>
+      ) : !loading ? (
+        <div className="border border-amber-400/45 bg-amber-400/10 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert size={18} className="mt-0.5 shrink-0 text-amber-200" />
+              <div>
+                <p className="m-0 text-[13px] font-semibold text-amber-100">
+                  {draftOnlyPublicRows.length} Draft-Only Product Image{draftOnlyPublicRows.length === 1 ? '' : 's'} Found in Public Bucket
+                </p>
+                <p className="m-0 mt-0.5 text-[12px] text-amber-100/80">
+                  These files are linked only to unpublished Draft products and may still be reachable via direct public URL. Move them to &ldquo;{SUPABASE_PRIVATE_DRAFT_BUCKET}&rdquo; safely (each file is copied and verified before updating draft product references and removing the public copy).
+                </p>
+                {!canMigrateToPrivate && (
+                  <p className="m-0 mt-1 text-[11.5px] text-rose-200">
+                    Private bucket &ldquo;{SUPABASE_PRIVATE_DRAFT_BUCKET}&rdquo; is not currently reachable via live API — verify SQL migration 005 and Vercel env vars before migrating.
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!canMigrateToPrivate || migratingAll || migratingKey !== null}
+              onClick={handleMigrateAllDraftOnly}
+              className="btn-outline-luxury inline-flex h-9 cursor-pointer items-center gap-1.5 border-amber-300/60 px-3 text-[11px] uppercase tracking-[0.1em] text-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Lock size={12} />
+              <span>{migratingAll ? 'Moving...' : `Move All (${draftOnlyPublicRows.length}) to Private`}</span>
+            </button>
+          </div>
+          <div className="mt-3 divide-y divide-amber-300/20 border border-amber-300/20 bg-[#0f0f11]/80">
+            {draftOnlyPublicRows.map((row) => (
+              <div key={row.key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]">
+                <div className="min-w-0">
+                  <p className="m-0 truncate text-[#f3ede2]">{row.fileName}</p>
+                  <p className="m-0 truncate text-[10.5px] text-[#a69e90]">
+                    {row.storagePath} · {formatBytes(row.fileSizeBytes)} · {getRowRefs(row).join(', ')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canMigrateToPrivate || migratingAll || migratingKey === row.key}
+                  onClick={() => handleMigrateSingleDraft(row)}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 border border-amber-300/50 bg-transparent px-2.5 text-[10.5px] uppercase tracking-[0.08em] text-amber-200 hover:bg-amber-400/15 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Lock size={11} />
+                  <span>{migratingKey === row.key ? 'Moving...' : 'Move to Private Drafts'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {/* Separate Folder-Wise Storage Usage */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -725,7 +1223,7 @@ export function AdminStoragePage() {
               </p>
               <p className="m-0 mt-0.5 text-[11.5px] text-[#a69e90] tabular-nums">
                 {info.count} file{info.count === 1 ? '' : 's'}
-                {info.imageCount !== info.count ? ` · ${info.imageCount} img` : ''}
+                {info.privateCount > 0 ? ` · ${info.privateCount} priv` : ''}
               </p>
               <p className="m-0 mt-1 text-[10px] text-[#7f786b]">
                 {info.lastUpdated ? `Updated ${formatDateTime(info.lastUpdated)}` : 'No files yet'}
@@ -742,14 +1240,25 @@ export function AdminStoragePage() {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search filename, type, path, or uploader..."
+            placeholder="Search filename, bucket, type, path, or uploader..."
             className="h-10 w-full border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] pl-9 pr-3 text-[13px] text-[#f3ede2] outline-none focus:border-[#d8c39a]"
           />
         </div>
         <select
+          value={bucketFilter}
+          onChange={(e) => setBucketFilter(e.target.value as typeof bucketFilter)}
+          className="h-10 border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] px-3 text-[12px] text-[#f3ede2]"
+          aria-label="Filter by bucket"
+        >
+          <option value="all">All Buckets ({stats.combinedFileCount})</option>
+          <option value="public">Public · {SUPABASE_MEDIA_BUCKET} ({stats.publicFileCount})</option>
+          <option value="private">Private Drafts · {SUPABASE_PRIVATE_DRAFT_BUCKET} ({stats.privateFileCount})</option>
+        </select>
+        <select
           value={folderFilter}
           onChange={(e) => setFolderFilter(e.target.value as typeof folderFilter)}
           className="h-10 border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] px-3 text-[12px] text-[#f3ede2]"
+          aria-label="Filter by folder"
         >
           <option value="all">All Folders</option>
           {STORAGE_FOLDERS.map((f) => (
@@ -763,6 +1272,7 @@ export function AdminStoragePage() {
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value as 'newest' | 'largest' | 'smallest')}
           className="h-10 border border-[rgba(243,237,226,0.18)] bg-[#0f0f11] px-3 text-[12px] text-[#f3ede2]"
+          aria-label="Sort files"
         >
           <option value="newest">Newest First</option>
           <option value="largest">Largest First</option>
@@ -770,14 +1280,19 @@ export function AdminStoragePage() {
         </select>
       </div>
 
-      {liveUsage?.truncated && (
+      {(liveUsage?.truncated || liveUsage?.privateDraftTruncated) && (
         <p role="alert" className="m-0 border border-amber-400/45 bg-amber-400/10 px-4 py-2.5 text-[12.5px] text-amber-200">
           Warning: One or more folders exceeded the listing limit (10,000 files). Displayed totals may be incomplete until archived files are cleaned up.
         </p>
       )}
       {liveUsage?.folderErrors && liveUsage.folderErrors.length > 0 && (
         <p className="m-0 border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-[12.5px] text-amber-200">
-          Could not list folder(s): {liveUsage.folderErrors.join(', ')}. Verify they exist in bucket "{SUPABASE_MEDIA_BUCKET}".
+          Could not list public folder(s): {liveUsage.folderErrors.join(', ')}. Verify they exist in bucket &ldquo;{SUPABASE_MEDIA_BUCKET}&rdquo;.
+        </p>
+      )}
+      {liveUsage?.privateDraftFolderErrors && liveUsage.privateDraftFolderErrors.length > 0 && (
+        <p className="m-0 border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-[12.5px] text-amber-200">
+          Could not list private draft folder(s): {liveUsage.privateDraftFolderErrors.join(', ')}.
         </p>
       )}
       {error && <p className="m-0 border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-[13px] text-rose-200">{error}</p>}
@@ -787,14 +1302,15 @@ export function AdminStoragePage() {
         <p className="text-[14px] text-[#a69e90]">Loading live storage data...</p>
       ) : filtered.length === 0 ? (
         <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-10 text-center text-[14px] text-[#a69e90]">
-          No files found in this folder/filter. Original lookbook photos remain bundled statically until replaced.
+          No files found in this bucket/folder filter. Original lookbook photos remain bundled statically until replaced.
         </div>
       ) : (
         <div className="overflow-x-auto border border-[rgba(243,237,226,0.12)]">
-          <table className="w-full min-w-[840px] border-collapse text-left text-[13px]">
+          <table className="w-full min-w-[900px] border-collapse text-left text-[13px]">
             <thead className="bg-[#141418] text-[10px] font-semibold uppercase tracking-[0.16em] text-[#d8c39a]">
               <tr>
                 <th className="px-4 py-3">File</th>
+                <th className="px-4 py-3">Bucket</th>
                 <th className="px-4 py-3">Folder</th>
                 <th className="px-4 py-3">Type</th>
                 <th className="px-4 py-3">Linked To</th>
@@ -818,10 +1334,17 @@ export function AdminStoragePage() {
                             className="shrink-0 cursor-pointer border-0 bg-transparent p-0"
                             title="Preview image"
                           >
-                            <img src={r.publicUrl} alt="" className="h-10 w-10 bg-[#1a1a1f] object-cover ring-1 ring-transparent hover:ring-[#d8c39a]" referrerPolicy="no-referrer" />
+                            <img
+                              src={r.publicUrl}
+                              alt=""
+                              className="h-10 w-10 bg-[#1a1a1f] object-cover ring-1 ring-transparent hover:ring-[#d8c39a]"
+                              referrerPolicy="no-referrer"
+                            />
                           </button>
                         ) : (
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center bg-[#1a1a1f] text-[10px] text-[#7f786b]">FILE</div>
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center bg-[#1a1a1f] text-[10px] text-[#7f786b]">
+                            {r.isPrivate ? <Lock size={13} /> : 'FILE'}
+                          </div>
                         )}
                         <div className="min-w-0">
                           {r.publicUrl ? (
@@ -838,6 +1361,18 @@ export function AdminStoragePage() {
                           <span className="block truncate text-[11px] text-[#7f786b]">{r.storagePath}</span>
                         </div>
                       </div>
+                    </td>
+                    <td className="px-4 py-3 text-[11px]">
+                      {r.isPrivate ? (
+                        <span className="inline-flex items-center gap-1 border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] uppercase tracking-[0.08em] text-emerald-300">
+                          <Lock size={10} />
+                          <span>Private</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center border border-[rgba(243,237,226,0.16)] px-2 py-0.5 text-[10px] uppercase tracking-[0.08em] text-[#c7c0b3]">
+                          Public
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 uppercase text-[11px] text-[#a69e90]">{r.folder}</td>
                     <td className="px-4 py-3 font-mono text-[11px] text-[#c7c0b3]">{r.mimeType}</td>
@@ -912,9 +1447,12 @@ export function AdminStoragePage() {
           >
             <div className="flex items-start justify-between gap-4 border-b border-[rgba(243,237,226,0.12)] pb-3">
               <div className="min-w-0">
-                <p className="m-0 truncate text-[14px] font-medium text-[#f3ede2]">{previewRow.fileName}</p>
+                <p className="m-0 flex items-center gap-2 truncate text-[14px] font-medium text-[#f3ede2]">
+                  {previewRow.isPrivate && <Lock size={13} className="shrink-0 text-emerald-300" />}
+                  <span className="truncate">{previewRow.fileName}</span>
+                </p>
                 <p className="m-0 mt-0.5 truncate text-[11px] text-[#a69e90]">
-                  {previewRow.storagePath} · {formatBytes(previewRow.fileSizeBytes)} · {previewRow.mimeType}
+                  {previewRow.bucket}/{previewRow.storagePath} · {formatBytes(previewRow.fileSizeBytes)} · {previewRow.mimeType}
                 </p>
               </div>
               <button
@@ -952,7 +1490,7 @@ export function AdminStoragePage() {
                   className="inline-flex items-center gap-1.5 text-[#d8c39a] hover:underline"
                 >
                   <ExternalLink size={13} />
-                  <span>Open Original</span>
+                  <span>{previewRow.isPrivate ? 'Open Signed Preview (1h)' : 'Open Original'}</span>
                 </a>
               )}
             </div>

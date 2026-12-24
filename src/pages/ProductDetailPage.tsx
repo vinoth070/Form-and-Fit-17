@@ -429,7 +429,7 @@ export function ProductDetailPage({
                   </button>
                 </div>
 
-                <div className="mt-3 flex flex-wrap gap-2.5">
+                <div key={product.id} className="mt-3 flex flex-wrap gap-2.5">
                   {sortedVariants.map((v) => {
                     const unavailable = !v.available || v.stock <= 0;
                     const active = selectedSize === v.size;
@@ -443,7 +443,7 @@ export function ProductDetailPage({
                           setQuantity(1);
                           setFeedback(null);
                         }}
-                        className={`min-w-[54px] border px-4 py-2.5 text-[12px] font-semibold uppercase tracking-[0.08em] transition-colors ${
+                        className={`ff-size-option min-w-[54px] border px-4 py-2.5 text-[12px] font-semibold uppercase tracking-[0.08em] transition-colors ${
                           unavailable
                             ? 'cursor-not-allowed border-[rgba(243,237,226,0.08)] bg-[#0f0f11] text-[#5c564c] line-through'
                             : active

@@ -2686,12 +2686,51 @@ runway-section {
   animation: ffGalleryRollPrev 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes ffSizeOptionPop {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ff-size-option {
+  animation: ffSizeOptionPop 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.ff-size-option:nth-child(2) {
+  animation-delay: 45ms;
+}
+.ff-size-option:nth-child(3) {
+  animation-delay: 90ms;
+}
+.ff-size-option:nth-child(4) {
+  animation-delay: 135ms;
+}
+.ff-size-option:nth-child(5) {
+  animation-delay: 180ms;
+}
+.ff-size-option:nth-child(6) {
+  animation-delay: 225ms;
+}
+.ff-size-option:nth-child(7) {
+  animation-delay: 270ms;
+}
+.ff-size-option:nth-child(n + 8) {
+  animation-delay: 315ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .img-skeleton,
   .ff-category-panel,
   .ff-app-disc.is-visible::after,
   .ff-gallery-img-next,
-  .ff-gallery-img-prev {
+  .ff-gallery-img-prev,
+  .ff-size-option {
     animation: none !important;
   }
   .tilt-card,
@@ -2702,5 +2741,21 @@ runway-section {
   }
   .ff-cursor-dot {
     display: none !important;
+  }
+}
+
+/* Runway Show/Hide Details control (per-look toggle from Admin Runway CMS) */
+runway-section.is-details-hidden .rw__grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+runway-section.is-details-hidden .rw__panel,
+runway-section.is-details-hidden .rw__lb-hint {
+  display: none !important;
+}
+
+@media (max-width: 749px) {
+  runway-section.is-details-hidden .rw__left {
+    padding-bottom: 0;
   }
 }

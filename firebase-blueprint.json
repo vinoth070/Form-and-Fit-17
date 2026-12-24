@@ -330,11 +330,34 @@
         "modelImageUrl": { "type": "string", "maxLength": 1000 },
         "sortOrder": { "type": "number" },
         "items": { "type": "array" },
+        "showDetails": { "type": "boolean" },
         "isPublished": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["number", "name", "alt", "modelImageUrl", "sortOrder", "items", "isPublished", "isArchived", "updatedAt"]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Public customer product review linked strictly to authenticated author UID with optional verified delivered order reference.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "productSlug": { "type": "string", "maxLength": 160 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "title": { "type": "string", "maxLength": 140 },
+        "comment": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "verifiedPurchase": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["visible", "hidden", "flagged"] },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productSlug", "productName", "customerId", "customerName", "rating", "comment", "verifiedPurchase", "status", "createdAt", "updatedAt"]
     },
     "NavigationItem": {
       "title": "NavigationItem",
@@ -460,6 +483,10 @@
     "/homepageDrafts/{sectionKey}": {
       "schema": { "$ref": "#/entities/HomepageDraft" },
       "description": "Admin-only draft state for every Homepage CMS section."
+    },
+    "/productReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Public customer reviews with authenticated creation and staff moderation."
     },
     "/homepagePublished/{sectionKey}": {
       "schema": { "$ref": "#/entities/HomepagePublished" },

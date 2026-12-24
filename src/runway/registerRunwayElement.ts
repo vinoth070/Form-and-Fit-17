@@ -736,8 +736,10 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
     if (activePanel) {
       if (!silent) void activePanel.offsetWidth;
       activePanel.classList.add('is-in');
+      const detailsHidden = activePanel.dataset.rwShowDetails === 'false';
+      this.classList.toggle('is-details-hidden', detailsHidden);
       const tpl = activePanel.querySelector<HTMLTemplateElement>('[data-rw-pieces-text]');
-      if (this.piecesLabelEl && tpl) {
+      if (this.piecesLabelEl && tpl && !detailsHidden) {
         this.piecesLabelEl.textContent = tpl.content.textContent || '3 pieces';
         if (!silent) {
           this.piecesLabelEl.classList.remove('is-swap');
@@ -746,6 +748,13 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
         }
       }
     }
+
+    this.dispatchEvent(
+      new CustomEvent('rw-index', {
+        detail: { index: nextIdx },
+        bubbles: true,
+      })
+    );
 
     this.clearHot();
     this.restartAutoplayBar();
@@ -1200,6 +1209,7 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
 
     const pin = target.closest<HTMLElement>('[data-rw-pin]');
     if (pin) {
+      if (this.classList.contains('is-details-hidden')) return;
       const pinNum = Number(pin.dataset.rwPin);
       this.engage();
       this.hot(pinNum, true);
@@ -1228,6 +1238,7 @@ class RunwaySection extends HTMLElement implements RunwayElementApi {
 
     const detailTrigger = target.closest<HTMLElement>('[data-rw-detail]');
     if (detailTrigger) {
+      if (this.classList.contains('is-details-hidden')) return;
       const card = detailTrigger.closest<HTMLElement>('[data-rw-card]');
       const pinNum = Number(card?.dataset.rwCard || 1);
       this.engage();

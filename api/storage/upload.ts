@@ -6,6 +6,7 @@ import {
   verifyOwnerOrAdminRequest,
 } from '../../server/firebaseAdmin.js';
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
+import { fetchActualSupabasePlanQuota } from '../../server/supabaseQuota.js';
 
 const BUCKET = 'form-fit-media';
 const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
@@ -90,6 +91,24 @@ async function computeCurrentBucketBytes(
   return total;
 }
 
+// Short-TTL in-instance reservation ledger prevents simultaneous batch uploads
+// from slipping past the remaining quota before Supabase finishes committing.
+const RESERVATION_TTL_MS = 2 * 60 * 1000;
+const pendingUploadReservations = new Map<string, { bytes: number; expiresAt: number }>();
+
+function getActiveReservedBytes(): number {
+  const now = Date.now();
+  let total = 0;
+  for (const [key, entry] of pendingUploadReservations.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingUploadReservations.delete(key);
+    } else {
+      total += entry.bytes;
+    }
+  }
+  return total;
+}
+
 function isBucketMissingError(message: string): boolean {
   const lower = message.toLowerCase();
   return lower.includes('bucket not found') || lower.includes('does not exist') || lower.includes('not found');
@@ -161,45 +180,104 @@ export default async function handler(req: any, res: any) {
   const stem = sanitizeFileStem(body.fileName);
   const fileName = stem ? `${randomUUID()}-${stem}.${extension}` : `${randomUUID()}.${extension}`;
   const path = `${folder}/${fileName}`;
+  const reservationId = `${targetBucket}:${path}`;
+  let reserved = false;
 
   try {
     const supabaseAdmin = getSupabaseAdminClient();
 
     // If uploading a private draft image, confirm the private bucket exists so drafts are never exposed publicly.
-    if (isPrivateDraft) {
+    let privateBucketExists = false;
+    try {
       const { data: privateBucketInfo, error: privateBucketErr } =
         await supabaseAdmin.storage.getBucket(PRIVATE_DRAFT_BUCKET);
-      if (privateBucketErr || !privateBucketInfo) {
-        return res.status(503).json({
-          code: 'PRIVATE_BUCKET_MISSING',
-          error:
-            'Private draft bucket "form-fit-private-drafts" is not created yet in Supabase. Run supabase/migrations/005_draft_media_privacy_plan.sql in Supabase SQL Editor to keep draft product images strictly private.',
-        });
+      if (!privateBucketErr && privateBucketInfo) {
+        privateBucketExists = true;
+        if (isPrivateDraft && privateBucketInfo.public === true) {
+          return res.status(503).json({
+            code: 'PRIVATE_BUCKET_PUBLIC',
+            error:
+              'Security check blocked upload: bucket "form-fit-private-drafts" is currently marked public in Supabase. Set it to private (public = false) before uploading draft images.',
+          });
+        }
       }
-      if (privateBucketInfo.public === true) {
-        return res.status(503).json({
-          code: 'PRIVATE_BUCKET_PUBLIC',
-          error:
-            'Security check blocked upload: bucket "form-fit-private-drafts" is currently marked public in Supabase. Set it to private (public = false) before uploading draft product images.',
-        });
-      }
+    } catch {
+      privateBucketExists = false;
     }
 
-    // Enforce configured total storage quota authoritatively on the server when available.
-    const configuredQuotaBytes = await getConfiguredQuotaBytes();
-    if (configuredQuotaBytes !== null && Number.isFinite(rawSize) && rawSize > 0) {
-      const publicUsed = await computeCurrentBucketBytes(supabaseAdmin, BUCKET);
-      const privateUsed = isPrivateDraft
-        ? await computeCurrentBucketBytes(supabaseAdmin, PRIVATE_DRAFT_BUCKET)
-        : 0;
-      const currentUsed = publicUsed + privateUsed;
-      if (currentUsed + rawSize > configuredQuotaBytes) {
+    if (isPrivateDraft && !privateBucketExists) {
+      return res.status(503).json({
+        code: 'PRIVATE_BUCKET_MISSING',
+        error:
+          'Private draft bucket "form-fit-private-drafts" is not created yet in Supabase. Run supabase/migrations/005_draft_media_privacy_plan.sql in Supabase SQL Editor to keep draft images strictly private.',
+      });
+    }
+
+    // Enforce actual Supabase plan limit (when accessible via Management API) AND any manually configured quota.
+    const [planQuota, configuredQuotaBytes] = await Promise.all([
+      fetchActualSupabasePlanQuota(),
+      getConfiguredQuotaBytes(),
+    ]);
+    const actualProviderLimitBytes =
+      planQuota.providerQuotaAvailable && planQuota.providerQuotaBytes && planQuota.providerQuotaBytes > 0
+        ? planQuota.providerQuotaBytes
+        : null;
+
+    let effectiveLimitBytes: number | null = null;
+    let effectiveLimitSource: 'supabase_plan' | 'manual_quota' | null = null;
+    if (actualProviderLimitBytes !== null && configuredQuotaBytes !== null) {
+      if (actualProviderLimitBytes <= configuredQuotaBytes) {
+        effectiveLimitBytes = actualProviderLimitBytes;
+        effectiveLimitSource = 'supabase_plan';
+      } else {
+        effectiveLimitBytes = configuredQuotaBytes;
+        effectiveLimitSource = 'manual_quota';
+      }
+    } else if (actualProviderLimitBytes !== null) {
+      effectiveLimitBytes = actualProviderLimitBytes;
+      effectiveLimitSource = 'supabase_plan';
+    } else if (configuredQuotaBytes !== null) {
+      effectiveLimitBytes = configuredQuotaBytes;
+      effectiveLimitSource = 'manual_quota';
+    }
+
+    let combinedUsedBytes: number | null = null;
+    let remainingBytes: number | null = null;
+
+    if (effectiveLimitBytes !== null && Number.isFinite(rawSize) && rawSize > 0) {
+      const [publicUsed, privateUsed] = await Promise.all([
+        computeCurrentBucketBytes(supabaseAdmin, BUCKET),
+        privateBucketExists
+          ? computeCurrentBucketBytes(supabaseAdmin, PRIVATE_DRAFT_BUCKET)
+          : Promise.resolve(0),
+      ]);
+      const reservedBytes = getActiveReservedBytes();
+      combinedUsedBytes = publicUsed + privateUsed;
+      const effectiveUsed = combinedUsedBytes + reservedBytes;
+      remainingBytes = Math.max(0, effectiveLimitBytes - effectiveUsed);
+
+      if (effectiveUsed + rawSize > effectiveLimitBytes) {
+        const limitLabel =
+          effectiveLimitSource === 'supabase_plan'
+            ? `your actual Supabase ${planQuota.providerPlan || ''} plan storage limit`.replace(/\s+/g, ' ')
+            : 'your manually configured store quota';
         return res.status(409).json({
-          error: 'Upload blocked: this image would exceed your configured storage limit. Delete unused files or increase your configured capacity.',
-          usedBytes: currentUsed,
+          error: `Upload blocked: this image (${(rawSize / (1024 * 1024)).toFixed(2)} MB) would exceed ${limitLabel} (${(effectiveLimitBytes / (1024 * 1024 * 1024)).toFixed(2)} GB). Remaining available: ${(remainingBytes / (1024 * 1024)).toFixed(2)} MB.`,
+          usedBytes: combinedUsedBytes,
+          combinedUsedBytes,
+          reservedBytes,
+          remainingBytes,
           configuredQuotaBytes,
+          ...(actualProviderLimitBytes !== null ? { providerQuotaBytes: actualProviderLimitBytes } : {}),
+          enforcedLimitSource: effectiveLimitSource,
         });
       }
+
+      pendingUploadReservations.set(reservationId, {
+        bytes: rawSize,
+        expiresAt: Date.now() + RESERVATION_TTL_MS,
+      });
+      reserved = true;
     }
 
     const { data, error } = await supabaseAdmin.storage
@@ -207,6 +285,7 @@ export default async function handler(req: any, res: any) {
       .createSignedUploadUrl(path);
 
     if (error || !data) {
+      if (reserved) pendingUploadReservations.delete(reservationId);
       const errMsg = error?.message || 'empty response';
       console.error('Supabase createSignedUploadUrl failed:', errMsg);
       if (isPrivateDraft && isBucketMissingError(errMsg)) {
@@ -238,8 +317,12 @@ export default async function handler(req: any, res: any) {
       publicUrl,
       isPrivate: isPrivateDraft,
       maxBytes: MAX_UPLOAD_BYTES,
+      ...(combinedUsedBytes !== null ? { combinedUsedBytes } : {}),
+      ...(remainingBytes !== null ? { remainingBytes: Math.max(0, remainingBytes - rawSize) } : {}),
+      ...(configuredQuotaBytes !== null ? { configuredQuotaBytes } : {}),
     });
   } catch (err) {
+    if (reserved) pendingUploadReservations.delete(reservationId);
     if (isConfigError(err)) {
       return res.status(503).json({ error: err.message });
     }

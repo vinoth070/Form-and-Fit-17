@@ -438,6 +438,7 @@ export interface RunwayModelRecord {
   editorialNote?: string;
   sortOrder: number;
   items: RunwayModelItem[];
+  showDetails?: boolean;
   isPublished: boolean;
   isArchived: boolean;
   createdAt?: unknown;

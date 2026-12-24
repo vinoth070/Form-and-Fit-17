@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Truck } from 'lucide-react';
+import { ArrowLeft, Check, Star, Truck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { WhatsAppGlyph } from '../components/Header';
@@ -167,6 +167,29 @@ export function OrderDetailCustomerPage() {
           </a>
         </div>
 
+        {order.orderStatus === 'delivered' && order.items.some((it) => Boolean(it.slug)) && (
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border border-emerald-500/35 bg-emerald-500/10 p-5">
+            <div className="flex items-start gap-3">
+              <Star size={18} className="mt-0.5 shrink-0 text-[#d8c39a]" fill="currentColor" />
+              <div>
+                <p className="m-0 text-[13.5px] font-semibold text-[#f3ede2]">
+                  Your order has been delivered
+                </p>
+                <p className="m-0 mt-0.5 text-[12.5px] text-[#c7c0b3]">
+                  Share a rating and quick review for the items you received.
+                </p>
+              </div>
+            </div>
+            <Link
+              to={`/products/${order.items.find((it) => Boolean(it.slug))!.slug}#write-review`}
+              className="btn-champagne inline-flex h-10 items-center gap-2 px-5 text-[11px] font-semibold uppercase tracking-[0.12em]"
+            >
+              <Star size={13} />
+              <span>Write a Review</span>
+            </Link>
+          </div>
+        )}
+
         <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-[1fr_340px]">
           <div className="border border-[rgba(243,237,226,0.12)] bg-[#0f0f11] p-6">
             <h2 className="m-0 font-display text-[24px] font-normal text-[#f3ede2]">Order Timeline</h2>
@@ -198,10 +221,11 @@ export function OrderDetailCustomerPage() {
                   </div>
                   {order.orderStatus === 'delivered' && item.slug && (
                     <Link
-                      to={`/products/${item.slug}`}
-                      className="inline-block text-[11px] uppercase tracking-[0.1em] text-[#d8c39a] hover:underline"
+                      to={`/products/${item.slug}#write-review`}
+                      className="inline-flex items-center gap-1 text-[11px] uppercase tracking-[0.1em] text-[#d8c39a] hover:underline"
                     >
-                      Write a Review →
+                      <Star size={11} />
+                      <span>Write a Review →</span>
                     </Link>
                   )}
                 </li>

@@ -27,6 +27,7 @@ interface EnhancedRunwayPiece extends RunwayPiece {
 
 interface EnhancedRunwayLook extends Omit<RunwayLook, 'pieces'> {
   pieces: EnhancedRunwayPiece[];
+  showDetails: boolean;
 }
 
 function isProductOutOfStock(product: ProductRecord | undefined, fallbackFlag?: boolean): boolean {
@@ -83,6 +84,7 @@ export function RunwaySectionHost({
       return RUNWAY_LOOKS.map((l) => ({
         ...l,
         pieces: l.pieces.map((p) => ({ ...p })),
+        showDetails: true,
       }));
     }
 
@@ -137,6 +139,7 @@ export function RunwaySectionHost({
         alt: model.alt || model.name,
         piecesLabel: `${pieces.length} ${pieces.length === 1 ? 'piece' : 'pieces'}`,
         pieces,
+        showDetails: model.showDetails !== false,
       };
     });
   }, [hostModels, products]);
@@ -204,7 +207,8 @@ export function RunwaySectionHost({
     const onPiece = (e: Event) => {
       const detail = (e as CustomEvent<RunwayPieceDetailEvent>).detail;
       const look = looksRef.current[detail.lookIndex];
-      const piece = look?.pieces.find((p) => p.pinNumber === detail.pinNumber);
+      if (!look || look.showDetails === false) return;
+      const piece = look.pieces.find((p) => p.pinNumber === detail.pinNumber);
       if (piece) onSelectPieceRef.current(piece);
     };
 
@@ -268,7 +272,7 @@ export function RunwaySectionHost({
     key: runwayKey,
     ref: runwayRef,
     id: 'Runway-template--28035983671601__the_runway_wdM8BG',
-    className: 'rw rw--popup rw--list has-dividers has-border',
+    className: `rw rw--popup rw--list has-dividers has-border${looks[0]?.showDetails === false ? ' is-details-hidden' : ''}`,
     'data-feel': 'balanced',
     'data-blur': 'true',
     'data-mblur': 'true',
@@ -566,8 +570,11 @@ export function RunwaySectionHost({
                     key={`${runwayKey}-panel-${look.index}`}
                     className={`rw__look-panel ${look.index === 0 ? 'is-in' : ''}`}
                     data-rw-panel={look.index}
+                    data-rw-show-details={look.showDetails === false ? 'false' : 'true'}
                     hidden={look.index !== 0}
                   >
+                    {look.showDetails !== false && (
+                      <>
                     <div className="rw__mhead">
                       <span className="rw__mhead-title">{look.name}</span>
                       <span className="rw__label">{look.piecesLabel}</span>
@@ -666,6 +673,8 @@ export function RunwaySectionHost({
                     </div>
 
                     <template data-rw-pieces-text>{look.piecesLabel}</template>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>

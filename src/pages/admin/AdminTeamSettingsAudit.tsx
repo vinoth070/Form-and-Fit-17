@@ -326,13 +326,13 @@ export function AdminSettingsPage() {
           </div>
           <div>
             <label className="text-[11px] uppercase tracking-[0.12em] text-[#a69e90]">
-              Storage Capacity Limit (MB, 0 = unset)
+              Manually Configured Store Quota (MB, 0 = unset)
             </label>
             <input
               type="number"
               min={0}
               step={1}
-              placeholder="e.g. 1024 for 1 GB plan"
+              placeholder="Optional manual safety cap (not Supabase plan)"
               value={form.storageQuotaBytes > 0 ? Math.round(form.storageQuotaBytes / (1024 * 1024)) : 0}
               onChange={(e) => {
                 const mb = Math.max(0, Number(e.target.value) || 0);

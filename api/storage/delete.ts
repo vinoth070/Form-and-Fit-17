@@ -31,12 +31,28 @@ function normalizeStoragePath(input: unknown): string {
 
 async function findActiveReferences(storagePath: string, candidateUrls: Set<string>): Promise<string[]> {
   const db = getAdminFirestore();
-  const [productsSnap, categoriesSnap, announcementsSnap, settingsSnap] = await Promise.all([
+  const [
+    productsSnap,
+    categoriesSnap,
+    announcementsSnap,
+    settingsSnap,
+    runwaySnap,
+    homeDraftsSnap,
+    homePublishedSnap,
+  ] = await Promise.all([
     db.collection('products').get(),
     db.collection('categories').get(),
     db.collection('announcements').get(),
     db.collection('settings').doc('store').get(),
+    db.collection('runwayModels').get(),
+    db.collection('homepageDrafts').get(),
+    db.collection('homepagePublished').get(),
   ]);
+
+  const matchesValue = (val: unknown): boolean => {
+    if (typeof val !== 'string' || !val) return false;
+    return val === storagePath || candidateUrls.has(val) || val.includes(storagePath);
+  };
 
   const refs: string[] = [];
 
@@ -47,37 +63,73 @@ async function findActiveReferences(storagePath: string, candidateUrls: Set<stri
       images?: Array<{ url?: string; storagePath?: string }>;
     };
     const matched =
-      (p.primaryImageUrl && (candidateUrls.has(p.primaryImageUrl) || p.primaryImageUrl.includes(storagePath))) ||
+      matchesValue(p.primaryImageUrl) ||
       (Array.isArray(p.images) &&
-        p.images.some(
-          (img) =>
-            img?.storagePath === storagePath ||
-            (img?.url ? candidateUrls.has(img.url) || img.url.includes(storagePath) : false)
-        ));
+        p.images.some((img) => img?.storagePath === storagePath || matchesValue(img?.url)));
     if (matched) refs.push(`Product: ${p.name || docSnap.id}`);
   }
 
   for (const docSnap of categoriesSnap.docs) {
     const c = docSnap.data() as { name?: string; imageUrl?: string };
-    if (c.imageUrl && (candidateUrls.has(c.imageUrl) || c.imageUrl.includes(storagePath))) {
+    if (matchesValue(c.imageUrl)) {
       refs.push(`Category: ${c.name || docSnap.id}`);
     }
   }
 
   for (const docSnap of announcementsSnap.docs) {
     const a = docSnap.data() as { title?: string; imageUrl?: string };
-    if (a.imageUrl && (candidateUrls.has(a.imageUrl) || a.imageUrl.includes(storagePath))) {
+    if (matchesValue(a.imageUrl)) {
       refs.push(`Banner/Announcement: ${a.title || docSnap.id}`);
     }
   }
 
   if (settingsSnap.exists) {
     const s = settingsSnap.data() as { qrStoragePath?: string; qrImageUrl?: string };
-    if (
-      s.qrStoragePath === storagePath ||
-      (s.qrImageUrl && (candidateUrls.has(s.qrImageUrl) || s.qrImageUrl.includes(storagePath)))
-    ) {
+    if (s.qrStoragePath === storagePath || matchesValue(s.qrImageUrl)) {
       refs.push('Store Payment QR');
+    }
+  }
+
+  for (const docSnap of runwaySnap.docs) {
+    const r = docSnap.data() as {
+      name?: string;
+      modelImageUrl?: string;
+      modelImageStoragePath?: string;
+      items?: Array<{ image?: string; imageStoragePath?: string }>;
+    };
+    const matched =
+      r.modelImageStoragePath === storagePath ||
+      matchesValue(r.modelImageUrl) ||
+      (Array.isArray(r.items) &&
+        r.items.some((it) => it?.imageStoragePath === storagePath || matchesValue(it?.image)));
+    if (matched) refs.push(`Runway Look: ${r.name || docSnap.id}`);
+  }
+
+  const checkHomepageSection = (label: string, content: Record<string, any> | undefined): boolean => {
+    if (!content) return false;
+    if (content.mediaStoragePath === storagePath || matchesValue(content.mediaUrl)) return true;
+    if (Array.isArray(content.items)) {
+      return content.items.some(
+        (it: any) =>
+          it?.imageStoragePath === storagePath ||
+          matchesValue(it?.imageUrl) ||
+          matchesValue(it?.extra?.secondImageUrl)
+      );
+    }
+    return false;
+  };
+
+  for (const docSnap of homeDraftsSnap.docs) {
+    const d = docSnap.data() as { label?: string; draft?: Record<string, any> };
+    if (checkHomepageSection(d.label || docSnap.id, d.draft)) {
+      refs.push(`Homepage Draft: ${d.label || docSnap.id}`);
+    }
+  }
+
+  for (const docSnap of homePublishedSnap.docs) {
+    const d = docSnap.data() as { label?: string; content?: Record<string, any> };
+    if (checkHomepageSection(d.label || docSnap.id, d.content)) {
+      refs.push(`Homepage Live: ${d.label || docSnap.id}`);
     }
   }
 

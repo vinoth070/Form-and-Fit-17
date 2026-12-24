@@ -5,12 +5,23 @@ import {
   verifyOwnerOrAdminRequest,
 } from '../../server/firebaseAdmin.js';
 import { getSupabaseAdminClient } from '../../server/supabaseAdmin.js';
+import { fetchActualSupabasePlanQuota } from '../../server/supabaseQuota.js';
 
-const BUCKET = 'form-fit-media';
+const PUBLIC_BUCKET = 'form-fit-media';
+const PRIVATE_DRAFT_BUCKET = 'form-fit-private-drafts';
 const FOLDERS = ['products', 'payment-qr', 'banners', 'categories', 'other'] as const;
 type FolderName = (typeof FOLDERS)[number];
 
+interface FolderStats {
+  count: number;
+  imageCount: number;
+  bytes: number;
+  lastUpdated: string | null;
+}
+
 interface BucketObjectInfo {
+  bucket: string;
+  isPrivate: boolean;
   path: string;
   folder: FolderName;
   name: string;
@@ -19,6 +30,137 @@ interface BucketObjectInfo {
   isImage: boolean;
   updatedAt: string | null;
   publicUrl: string | null;
+}
+
+function emptyFolderMap(): Record<FolderName, FolderStats> {
+  return {
+    products: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+    'payment-qr': { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+    banners: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+    categories: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+    other: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+  };
+}
+
+async function scanBucketObjects(
+  supabaseAdmin: ReturnType<typeof getSupabaseAdminClient>,
+  bucketName: string,
+  isPrivate: boolean
+): Promise<{
+  byFolder: Record<FolderName, FolderStats>;
+  objects: BucketObjectInfo[];
+  usedBytes: number;
+  imageCount: number;
+  truncated: boolean;
+  folderErrors: string[];
+  lastUpdated: string | null;
+}> {
+  const byFolder = emptyFolderMap();
+  const objects: BucketObjectInfo[] = [];
+  const folderErrors: string[] = [];
+  let usedBytes = 0;
+  let imageCount = 0;
+  let truncated = false;
+  let latestMs = 0;
+  let latestIso: string | null = null;
+
+  const pageSize = 100;
+  const maxPerFolder = 10000;
+
+  for (const folder of FOLDERS) {
+    let offset = 0;
+    let folderLatestMs = 0;
+
+    while (offset < maxPerFolder) {
+      const { data, error } = await supabaseAdmin.storage.from(bucketName).list(folder, {
+        limit: pageSize,
+        offset,
+        sortBy: { column: 'created_at', order: 'desc' },
+      });
+
+      if (error) {
+        console.error(`Supabase list failed for ${bucketName}/${folder}:`, error.message);
+        folderErrors.push(folder);
+        break;
+      }
+      if (!data || data.length === 0) break;
+
+      for (const item of data) {
+        if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) {
+          continue;
+        }
+        const sizeBytes = Number((item.metadata as { size?: number } | null)?.size) || 0;
+        const mimeType = String(
+          (item.metadata as { mimetype?: string } | null)?.mimetype || 'application/octet-stream'
+        );
+        const isImage =
+          mimeType.toLowerCase().startsWith('image/') ||
+          /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(item.name);
+        const storagePath = `${folder}/${item.name}`;
+        const updatedAt = item.updated_at || item.created_at || null;
+        const itemMs = updatedAt ? Date.parse(updatedAt) : 0;
+
+        if (itemMs && !Number.isNaN(itemMs)) {
+          if (itemMs > folderLatestMs) {
+            folderLatestMs = itemMs;
+            byFolder[folder].lastUpdated = updatedAt;
+          }
+          if (itemMs > latestMs) {
+            latestMs = itemMs;
+            latestIso = updatedAt;
+          }
+        }
+
+        let previewUrl: string | null = null;
+        if (isPrivate) {
+          try {
+            const { data: signed } = await supabaseAdmin.storage
+              .from(bucketName)
+              .createSignedUrl(storagePath, 3600);
+            previewUrl = signed?.signedUrl || null;
+          } catch {
+            previewUrl = null;
+          }
+        } else {
+          const { data: pubData } = supabaseAdmin.storage.from(bucketName).getPublicUrl(storagePath);
+          previewUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(bucketName, storagePath);
+        }
+
+        usedBytes += sizeBytes;
+        if (isImage) imageCount += 1;
+        byFolder[folder].count += 1;
+        if (isImage) byFolder[folder].imageCount += 1;
+        byFolder[folder].bytes += sizeBytes;
+
+        objects.push({
+          bucket: bucketName,
+          isPrivate,
+          path: storagePath,
+          folder,
+          name: item.name,
+          sizeBytes,
+          mimeType,
+          isImage,
+          updatedAt,
+          publicUrl: previewUrl,
+        });
+      }
+
+      if (data.length < pageSize) break;
+      offset += pageSize;
+      if (offset >= maxPerFolder) truncated = true;
+    }
+  }
+
+  return {
+    byFolder,
+    objects,
+    usedBytes,
+    imageCount,
+    truncated,
+    folderErrors,
+    lastUpdated: latestIso,
+  };
 }
 
 export default async function handler(req: any, res: any) {
@@ -39,117 +181,75 @@ export default async function handler(req: any, res: any) {
 
   try {
     const supabaseAdmin = getSupabaseAdminClient();
+
     let bucketPublic: boolean | null = null;
     try {
-      const { data: bucketInfo } = await supabaseAdmin.storage.getBucket(BUCKET);
+      const { data: bucketInfo } = await supabaseAdmin.storage.getBucket(PUBLIC_BUCKET);
       if (bucketInfo && typeof bucketInfo.public === 'boolean') {
         bucketPublic = bucketInfo.public;
       }
     } catch {
-      // Non-fatal: continue listing objects without assuming bucket visibility.
+      // Non-fatal: continue scanning objects.
     }
 
-    const byFolder: Record<
-      FolderName,
-      { count: number; imageCount: number; bytes: number; lastUpdated: string | null }
-    > = {
-      products: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      'payment-qr': { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      banners: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      categories: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
-      other: { count: 0, imageCount: 0, bytes: 0, lastUpdated: null },
+    const publicScan = await scanBucketObjects(
+      supabaseAdmin,
+      PUBLIC_BUCKET,
+      bucketPublic === false
+    );
+
+    let privateDraftBucketAvailable = false;
+    let privateDraftBucketIsPrivate = false;
+    let privateScan: Awaited<ReturnType<typeof scanBucketObjects>> = {
+      byFolder: emptyFolderMap(),
+      objects: [],
+      usedBytes: 0,
+      imageCount: 0,
+      truncated: false,
+      folderErrors: [],
+      lastUpdated: null,
     };
 
-    const objects: BucketObjectInfo[] = [];
-    const folderErrors: string[] = [];
-    let usedBytes = 0;
-    let imageCount = 0;
-    let truncated = false;
-    let latestTimestampMs = 0;
-    let latestTimestampIso: string | null = null;
-
-    for (const folder of FOLDERS) {
-      let offset = 0;
-      const pageSize = 100;
-      const maxPerFolder = 10000;
-      let folderLatestMs = 0;
-      while (offset < maxPerFolder) {
-        const { data, error } = await supabaseAdmin.storage.from(BUCKET).list(folder, {
-          limit: pageSize,
-          offset,
-          sortBy: { column: 'created_at', order: 'desc' },
-        });
-        if (error) {
-          console.error(`Supabase list failed for folder "${folder}":`, error.message);
-          folderErrors.push(folder);
-          break;
-        }
-        if (!data || data.length === 0) break;
-
-        for (const item of data) {
-          if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) {
-            continue;
-          }
-          const sizeBytes = Number((item.metadata as { size?: number } | null)?.size) || 0;
-          const mimeType = String(
-            (item.metadata as { mimetype?: string } | null)?.mimetype || 'application/octet-stream'
-          );
-          const isImage =
-            mimeType.toLowerCase().startsWith('image/') ||
-            /\.(jpe?g|png|webp|avif|gif|svg)$/i.test(item.name);
-          const storagePath = `${folder}/${item.name}`;
-          const updatedAt = item.updated_at || item.created_at || null;
-          const itemMs = updatedAt ? Date.parse(updatedAt) : 0;
-          if (itemMs && !Number.isNaN(itemMs)) {
-            if (itemMs > folderLatestMs) {
-              folderLatestMs = itemMs;
-              byFolder[folder].lastUpdated = updatedAt;
-            }
-            if (itemMs > latestTimestampMs) {
-              latestTimestampMs = itemMs;
-              latestTimestampIso = updatedAt;
-            }
-          }
-
-          let previewUrl: string | null = null;
-          if (bucketPublic === false) {
-            // Private bucket: provide short-lived admin-only signed URL for preview
-            try {
-              const { data: signed } = await supabaseAdmin.storage
-                .from(BUCKET)
-                .createSignedUrl(storagePath, 3600);
-              previewUrl = signed?.signedUrl || null;
-            } catch {
-              previewUrl = null;
-            }
-          } else {
-            const { data: pubData } = supabaseAdmin.storage.from(BUCKET).getPublicUrl(storagePath);
-            previewUrl = pubData?.publicUrl || getSupabaseStoragePublicUrl(BUCKET, storagePath);
-          }
-
-          usedBytes += sizeBytes;
-          if (isImage) imageCount += 1;
-          byFolder[folder].count += 1;
-          if (isImage) byFolder[folder].imageCount += 1;
-          byFolder[folder].bytes += sizeBytes;
-          objects.push({
-            path: storagePath,
-            folder,
-            name: item.name,
-            sizeBytes,
-            mimeType,
-            isImage,
-            updatedAt,
-            publicUrl: previewUrl,
-          });
-        }
-
-        if (data.length < pageSize) break;
-        offset += pageSize;
-        if (offset >= maxPerFolder) truncated = true;
+    try {
+      const { data: privateInfo, error: privateErr } =
+        await supabaseAdmin.storage.getBucket(PRIVATE_DRAFT_BUCKET);
+      if (!privateErr && privateInfo) {
+        privateDraftBucketAvailable = true;
+        privateDraftBucketIsPrivate = privateInfo.public === false;
+        privateScan = await scanBucketObjects(supabaseAdmin, PRIVATE_DRAFT_BUCKET, true);
       }
+    } catch {
+      // Optional private draft bucket may not exist yet.
     }
 
+    // Deduplicate combined totals strictly by bucket::path so files are never double-counted.
+    const seenKeys = new Set<string>();
+    let combinedUsedBytes = 0;
+    let combinedFileCount = 0;
+    let combinedImageCount = 0;
+    for (const obj of [...publicScan.objects, ...privateScan.objects]) {
+      const k = `${obj.bucket}::${obj.path}`;
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      combinedUsedBytes += obj.sizeBytes;
+      combinedFileCount += 1;
+      if (obj.isImage) combinedImageCount += 1;
+    }
+
+    // Query actual Supabase organization plan storage allowance (returns unavailable if unauthorized).
+    const planQuota = await fetchActualSupabasePlanQuota();
+    const providerRemainingBytes =
+      planQuota.providerQuotaAvailable && planQuota.providerQuotaBytes !== null
+        ? Math.max(0, planQuota.providerQuotaBytes - combinedUsedBytes)
+        : null;
+    const providerUsagePercent =
+      planQuota.providerQuotaAvailable &&
+      planQuota.providerQuotaBytes !== null &&
+      planQuota.providerQuotaBytes > 0
+        ? Math.min(999, Number(((combinedUsedBytes / planQuota.providerQuotaBytes) * 100).toFixed(2)))
+        : null;
+
+    // Manually configured Store Settings / env quota (strictly NOT Supabase billing quota).
     let configuredQuotaBytes: number | null = null;
     let quotaSource: 'env' | 'settings' | 'none' = 'none';
     const envQuotaRaw = Number(process.env.SUPABASE_STORAGE_QUOTA_BYTES);
@@ -171,74 +271,74 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    const remainingBytes =
-      configuredQuotaBytes !== null ? Math.max(0, configuredQuotaBytes - usedBytes) : null;
-    const usagePercent =
-      configuredQuotaBytes !== null
-        ? Math.min(999, Number(((usedBytes / configuredQuotaBytes) * 100).toFixed(2)))
+    const configuredRemainingBytes =
+      configuredQuotaBytes !== null ? Math.max(0, configuredQuotaBytes - combinedUsedBytes) : null;
+    const configuredUsagePercent =
+      configuredQuotaBytes !== null && configuredQuotaBytes > 0
+        ? Math.min(999, Number(((combinedUsedBytes / configuredQuotaBytes) * 100).toFixed(2)))
         : null;
-    const generatedAt = new Date().toISOString();
 
-    let privateDraftBucketAvailable = false;
-    let privateDraftBucketIsPrivate = false;
-    let privateDraftFileCount = 0;
-    let privateDraftUsedBytes = 0;
-    try {
-      const { data: privateInfo, error: privateErr } =
-        await supabaseAdmin.storage.getBucket('form-fit-private-drafts');
-      if (!privateErr && privateInfo) {
-        privateDraftBucketAvailable = true;
-        privateDraftBucketIsPrivate = privateInfo.public === false;
-        let privOffset = 0;
-        const privPageSize = 100;
-        const privMax = 10000;
-        while (privOffset < privMax) {
-          const { data: privateItems, error: privListErr } = await supabaseAdmin.storage
-            .from('form-fit-private-drafts')
-            .list('products', { limit: privPageSize, offset: privOffset });
-          if (privListErr || !privateItems || privateItems.length === 0) break;
-          for (const item of privateItems) {
-            if (!item.name || item.name === '.emptyFolderPlaceholder' || item.id === null) continue;
-            privateDraftFileCount += 1;
-            privateDraftUsedBytes += Number((item.metadata as { size?: number } | null)?.size) || 0;
-          }
-          if (privateItems.length < privPageSize) break;
-          privOffset += privPageSize;
-        }
-      }
-    } catch {
-      // Optional private draft bucket may not exist yet.
-    }
+    const generatedAt = new Date().toISOString();
+    const pubMs = publicScan.lastUpdated ? Date.parse(publicScan.lastUpdated) : 0;
+    const privMs = privateScan.lastUpdated ? Date.parse(privateScan.lastUpdated) : 0;
+    const latestTimestampIso =
+      pubMs >= privMs
+        ? publicScan.lastUpdated || privateScan.lastUpdated || generatedAt
+        : privateScan.lastUpdated || publicScan.lastUpdated || generatedAt;
 
     return res.status(200).json({
-      bucket: BUCKET,
+      bucket: PUBLIC_BUCKET,
       bucketPublic,
+      usedBytes: publicScan.usedBytes,
+      fileCount: publicScan.objects.length,
+      imageCount: publicScan.imageCount,
+      byFolder: publicScan.byFolder,
+      objects: publicScan.objects,
+      truncated: publicScan.truncated,
+      folderErrors: publicScan.folderErrors,
+
+      privateDraftBucket: PRIVATE_DRAFT_BUCKET,
       privateDraftBucketAvailable,
       privateDraftBucketIsPrivate,
-      privateDraftFileCount,
-      privateDraftUsedBytes,
+      privateDraftUsedBytes: privateScan.usedBytes,
+      privateDraftFileCount: privateScan.objects.length,
+      privateDraftImageCount: privateScan.imageCount,
+      privateDraftByFolder: privateScan.byFolder,
+      privateDraftObjects: privateScan.objects,
+      privateDraftTruncated: privateScan.truncated,
+      privateDraftFolderErrors: privateScan.folderErrors,
+
+      combinedUsedBytes,
+      combinedFileCount,
+      combinedImageCount,
+
       maxFileSizeBytes: 10 * 1024 * 1024,
       allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif'],
-      usedBytes,
-      fileCount: objects.length,
-      imageCount,
-      byFolder,
+
       configuredQuotaBytes,
-      remainingBytes,
-      usagePercent,
+      configuredRemainingBytes,
+      configuredUsagePercent,
+      remainingBytes: providerRemainingBytes,
+      usagePercent: providerUsagePercent,
       quotaSource,
-      providerQuotaAvailable: false,
-      truncated,
-      folderErrors,
-      lastUpdated: latestTimestampIso || generatedAt,
+
+      providerQuotaAvailable: planQuota.providerQuotaAvailable,
+      providerQuotaBytes: planQuota.providerQuotaBytes,
+      providerPlan: planQuota.providerPlan,
+      providerQuotaIsIncludedLimit: planQuota.providerQuotaIsIncludedLimit,
+      providerQuotaSource: planQuota.providerQuotaSource,
+      providerRemainingBytes,
+      providerUsagePercent,
+      providerQuotaNote: planQuota.providerQuotaNote,
+
+      lastUpdated: latestTimestampIso,
       generatedAt,
       quotaNote:
         configuredQuotaBytes !== null
           ? quotaSource === 'env'
-            ? 'Used storage reflects live objects in "form-fit-media". Total capacity is your configured SUPABASE_STORAGE_QUOTA_BYTES value (not auto-fetched from Supabase billing).'
-            : 'Used storage reflects live objects in "form-fit-media". Total capacity is your configured Store Settings quota (not auto-fetched from Supabase billing).'
-          : 'Used storage reflects live objects in "form-fit-media". Supabase Storage API does not expose plan quota — configure SUPABASE_STORAGE_QUOTA_BYTES in Vercel or enter your limit in Store Settings.',
-      objects,
+            ? 'Manually Configured Store Quota (SUPABASE_STORAGE_QUOTA_BYTES env limit) — separate from your Supabase organization plan capacity.'
+            : 'Manually Configured Store Quota (Store Settings) — this is NOT your original Supabase plan capacity.'
+          : 'No manually configured store quota is set. Actual used storage sums live objects across both buckets without double-counting.',
     });
   } catch (err) {
     if (isConfigError(err)) {

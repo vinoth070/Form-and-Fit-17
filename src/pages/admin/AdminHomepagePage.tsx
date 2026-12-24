@@ -38,7 +38,6 @@ import type {
   HomepageSectionKey,
 } from '../../types/commerce';
 
-const DEFAULT_QUOTA = 1_073_741_824;
 
 const EXTRA_FIELD_LABELS: Record<string, Array<{ key: string; label: string; placeholder?: string }>> = {
   announcement_bar: [
@@ -318,7 +317,7 @@ export function AdminHomepagePage() {
         file,
         folder: 'banners',
         ownerId: `home-${selectedKey}`,
-        quotaBytes: settings.storageQuotaBytes || DEFAULT_QUOTA,
+        quotaBytes: settings.storageQuotaBytes || 0,
         usedBytes: 0,
         visibility: 'draft',
       });
@@ -352,7 +351,7 @@ export function AdminHomepagePage() {
         file,
         folder: 'banners',
         ownerId: `home-${selectedKey}-${idx + 1}`,
-        quotaBytes: settings.storageQuotaBytes || DEFAULT_QUOTA,
+        quotaBytes: settings.storageQuotaBytes || 0,
         usedBytes: 0,
         visibility: 'draft',
       });

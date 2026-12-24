@@ -58,6 +58,15 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
     load();
   }, [load]);
 
+  useEffect(() => {
+    if (window.location.hash === '#write-review') {
+      const el = document.getElementById('write-review');
+      if (el) {
+        setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+      }
+    }
+  }, [product.id]);
+
   const stats = useMemo(() => {
     const total = reviews.length;
     const avg = total > 0 ? reviews.reduce((s, r) => s + r.rating, 0) / total : 0;
@@ -74,24 +83,29 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
     e.preventDefault();
     setError(null);
     setNotice(null);
-    if (!eligibleOrder) {
-      setError('Only customers with a delivered order containing this product can submit a review.');
+    if (!user) {
+      setError('Please sign in to submit a review.');
       return;
     }
     setSubmitting(true);
     try {
-      await submitProductReview({
+      const res = await submitProductReview({
         product,
-        orderId: eligibleOrder.id,
+        orderId: eligibleOrder?.id || null,
         rating,
         title,
         comment,
-        customerName: profile?.fullName || user?.displayName || user?.email?.split('@')[0] || 'Customer',
+        customerName:
+          profile?.fullName || user?.displayName || user?.email?.split('@')[0] || 'Customer',
       });
       setTitle('');
       setComment('');
       setRating(5);
-      setNotice('Thank you! Your verified review has been published.');
+      setNotice(
+        res.verifiedPurchase
+          ? 'Thank you! Your verified review has been published.'
+          : 'Thank you! Your review has been published.'
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit review.');
@@ -154,7 +168,7 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
           </div>
 
           {/* Review Submission Form */}
-          <div className="border border-[rgba(216,195,154,0.24)] bg-[#0f0f11] p-6">
+          <div id="write-review" className="border border-[rgba(216,195,154,0.24)] bg-[#0f0f11] p-6">
             <h3 className="m-0 font-display text-[22px] font-normal text-[#f3ede2]">
               Write a Review
             </h3>
@@ -167,27 +181,27 @@ export function ProductReviewsSection({ product }: { product: ProductRecord }) {
                 to rate and review this product. One review per customer helps keep ratings authentic.
               </p>
             ) : alreadyReviewed ? (
-              <p className="mt-2 text-[13px] text-emerald-300">
-                You have already submitted a verified review for this product. Thank you for your feedback!
-              </p>
-            ) : checkingEligibility ? (
-              <p className="mt-2 text-[13px] text-[#a69e90]">
-                Checking delivered order eligibility...
-              </p>
-            ) : !eligibleOrder ? (
-              <p className="mt-2 text-[13px] leading-relaxed text-[#a69e90]">
-                Reviews are reserved for customers whose order containing this product has been
-                delivered. Once your order arrives, return here or use{' '}
-                <Link to="/account/orders" className="text-[#d8c39a] underline">
-                  My Orders
-                </Link>{' '}
-                to share verified feedback.
-              </p>
+              <div className="mt-2 space-y-2">
+                {notice && (
+                  <p className="m-0 border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[12.5px] text-emerald-200">
+                    {notice}
+                  </p>
+                )}
+                <p className="m-0 text-[13px] text-emerald-300">
+                  You have already submitted a review for this product. Thank you for your feedback!
+                </p>
+              </div>
             ) : (
               <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-                <p className="m-0 text-[11.5px] text-emerald-300">
-                  Verified delivered order: {eligibleOrder.publicOrderNumber}
-                </p>
+                {checkingEligibility ? (
+                  <p className="m-0 text-[11.5px] text-[#7f786b]">
+                    Checking order history for verified badge...
+                  </p>
+                ) : eligibleOrder ? (
+                  <p className="m-0 text-[11.5px] text-emerald-300">
+                    Verified delivered order: {eligibleOrder.publicOrderNumber}
+                  </p>
+                ) : null}
                 <div>
                   <span className="block text-[11px] uppercase tracking-[0.14em] text-[#a69e90]">
                     Your Rating

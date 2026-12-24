@@ -28,7 +28,6 @@ import type {
   RunwayModelRecord,
 } from '../../types/commerce';
 
-const DEFAULT_QUOTA = 1_073_741_824;
 
 function isSafeImageUrl(url: string): boolean {
   const clean = url.trim();
@@ -71,6 +70,7 @@ export function AdminRunwayPage() {
   const [modelImageIsPrivateDraft, setModelImageIsPrivateDraft] = useState(false);
   const [editorialNote, setEditorialNote] = useState('');
   const [sortOrder, setSortOrder] = useState(0);
+  const [showDetails, setShowDetails] = useState(true);
   const [isPublished, setIsPublished] = useState(false);
   const [items, setItems] = useState<RunwayModelItem[]>([]);
 
@@ -134,6 +134,7 @@ export function AdminRunwayPage() {
     setModelImageIsPrivateDraft(false);
     setEditorialNote('');
     setSortOrder(models.length + 1);
+    setShowDetails(true);
     setIsPublished(false);
     setItems([]);
   };
@@ -149,6 +150,7 @@ export function AdminRunwayPage() {
     setModelImageIsPrivateDraft(Boolean(m.modelImageIsPrivateDraft));
     setEditorialNote(m.editorialNote || '');
     setSortOrder(m.sortOrder || 0);
+    setShowDetails(m.showDetails !== false);
     setIsPublished(Boolean(m.isPublished));
     setItems((m.items || []).map((it) => ({ ...it, isPublished: it.isPublished !== false })));
     setError(null);
@@ -183,7 +185,7 @@ export function AdminRunwayPage() {
         file,
         folder: 'other',
         ownerId: editingId || `runway-${Date.now()}`,
-        quotaBytes: settings.storageQuotaBytes || DEFAULT_QUOTA,
+        quotaBytes: settings.storageQuotaBytes || 0,
         usedBytes: 0,
         visibility: 'draft',
       });
@@ -216,7 +218,7 @@ export function AdminRunwayPage() {
         file,
         folder: 'other',
         ownerId: `${editingId || 'runway'}-item-${idx + 1}`,
-        quotaBytes: settings.storageQuotaBytes || DEFAULT_QUOTA,
+        quotaBytes: settings.storageQuotaBytes || 0,
         usedBytes: 0,
         visibility: 'draft',
       });
@@ -417,6 +419,7 @@ export function AdminRunwayPage() {
             ...it,
             pinNumber: idx + 1,
           })),
+          showDetails,
           isPublished,
           isArchived: false,
         },
@@ -467,6 +470,7 @@ export function AdminRunwayPage() {
           editorialNote: m.editorialNote,
           sortOrder: m.sortOrder,
           items: processed.items,
+          showDetails: m.showDetails !== false,
           isPublished: targetPublish,
           isArchived: Boolean(m.isArchived),
         },
@@ -478,6 +482,39 @@ export function AdminRunwayPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update publish state.');
+    }
+  };
+
+  const toggleShowDetails = async (m: RunwayModelRecord) => {
+    setError(null);
+    setNotice(null);
+    const nextShowDetails = m.showDetails === false;
+    try {
+      await saveRunwayModelAdmin(
+        {
+          number: m.number,
+          name: m.name,
+          alt: m.alt,
+          modelImageUrl: m.modelImageUrl,
+          ...(m.modelImageStoragePath ? { modelImageStoragePath: m.modelImageStoragePath } : {}),
+          ...(m.modelImageBucket ? { modelImageBucket: m.modelImageBucket } : {}),
+          modelImageIsPrivateDraft: Boolean(m.modelImageIsPrivateDraft),
+          editorialNote: m.editorialNote,
+          sortOrder: m.sortOrder,
+          items: m.items || [],
+          showDetails: nextShowDetails,
+          isPublished: Boolean(m.isPublished),
+          isArchived: Boolean(m.isArchived),
+        },
+        m.id
+      );
+      if (editingId === m.id) setShowDetails(nextShowDetails);
+      setNotice(
+        `Runway details ${nextShowDetails ? 'shown' : 'hidden'} for "${m.name}". Underlying detail data is preserved.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update Runway details visibility.');
     }
   };
 
@@ -509,6 +546,7 @@ export function AdminRunwayPage() {
             editorialNote: reordered[idx].editorialNote,
             sortOrder: idx + 1,
             items: reordered[idx].items || [],
+            showDetails: reordered[idx].showDetails !== false,
             isPublished: Boolean(reordered[idx].isPublished),
             isArchived: Boolean(reordered[idx].isArchived),
           },
@@ -530,6 +568,7 @@ export function AdminRunwayPage() {
             editorialNote: reordered[swapIdx].editorialNote,
             sortOrder: swapIdx + 1,
             items: reordered[swapIdx].items || [],
+            showDetails: reordered[swapIdx].showDetails !== false,
             isPublished: Boolean(reordered[swapIdx].isPublished),
             isArchived: Boolean(reordered[swapIdx].isArchived),
           },
@@ -630,6 +669,32 @@ export function AdminRunwayPage() {
               />
               Published Live
             </label>
+          </div>
+
+          {/* Show Runway Details Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-[rgba(216,195,154,0.28)] bg-[#0b0b0d] px-4 py-3">
+            <div className="min-w-0">
+              <p className="m-0 text-[12.5px] font-medium text-[#f3ede2]">Show Runway Details</p>
+              <p className="m-0 mt-0.5 text-[11px] text-[#a69e90]">
+                {showDetails
+                  ? 'All Look Details, labels, descriptions, and item cards are shown on the Runway.'
+                  : 'All Runway details are hidden for this look on the customer website. Saved data is kept intact.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showDetails}
+              aria-label="Show Runway Details"
+              onClick={() => setShowDetails((prev) => !prev)}
+              className={`inline-flex h-8 min-w-[72px] shrink-0 cursor-pointer items-center justify-center border px-3 text-[10.5px] font-semibold uppercase tracking-[0.12em] transition-colors ${
+                showDetails
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                  : 'border-[rgba(243,237,226,0.22)] bg-[#141418] text-[#a69e90]'
+              }`}
+            >
+              {showDetails ? 'ON' : 'OFF'}
+            </button>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[90px_1fr_90px]">
@@ -976,12 +1041,21 @@ export function AdminRunwayPage() {
                         <p className="m-0 font-medium text-[#f3ede2]">
                           {m.number} · {m.name}
                         </p>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {m.modelImageIsPrivateDraft && (
                             <span className="inline-flex items-center gap-1 border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 text-[9.5px] uppercase tracking-[0.1em] text-amber-200">
                               <Lock size={9} /> Private
                             </span>
                           )}
+                          <span
+                            className={`border px-1.5 py-0.5 text-[9.5px] font-medium uppercase tracking-[0.1em] ${
+                              m.showDetails === false
+                                ? 'border-[rgba(243,237,226,0.18)] text-[#a69e90]'
+                                : 'border-[#d8c39a]/40 text-[#d8c39a]'
+                            }`}
+                          >
+                            {m.showDetails === false ? 'Details: Off' : 'Details: On'}
+                          </span>
                           <span
                             className={`text-[10.5px] font-semibold uppercase tracking-[0.14em] ${
                               m.isPublished ? 'text-emerald-300' : 'text-amber-200'
@@ -1022,6 +1096,14 @@ export function AdminRunwayPage() {
                           className="btn-outline-luxury h-8 cursor-pointer px-3 text-[10.5px] uppercase tracking-[0.12em]"
                         >
                           Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleShowDetails(m)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 border border-[rgba(243,237,226,0.2)] bg-transparent px-3 text-[10.5px] uppercase tracking-[0.12em] text-[#d4cec3] hover:border-[#d8c39a]"
+                        >
+                          {m.showDetails === false ? <Eye size={12} /> : <EyeOff size={12} />}
+                          {m.showDetails === false ? 'Show Details' : 'Hide Details'}
                         </button>
                         <button
                           type="button"

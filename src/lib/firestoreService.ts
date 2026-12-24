@@ -655,15 +655,22 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp
 const MAX_MEDIA_UPLOAD_BYTES = 10 * 1024 * 1024;
 const SUPABASE_FOLDER_SET = new Set<string>(['products', 'payment-qr', 'banners', 'categories', 'other']);
 
+export interface SupabaseStorageObjectInfo {
+  bucket?: string;
+  isPrivate?: boolean;
+  path: string;
+  folder: StorageFolder;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  isImage: boolean;
+  updatedAt: string | null;
+  publicUrl: string | null;
+}
+
 export interface SupabaseStorageUsageResponse {
   bucket: string;
   bucketPublic?: boolean | null;
-  privateDraftBucketAvailable?: boolean;
-  privateDraftBucketIsPrivate?: boolean;
-  privateDraftFileCount?: number;
-  privateDraftUsedBytes?: number;
-  maxFileSizeBytes: number;
-  allowedMimeTypes: string[];
   usedBytes: number;
   fileCount: number;
   imageCount: number;
@@ -671,26 +678,47 @@ export interface SupabaseStorageUsageResponse {
     StorageFolder,
     { count: number; imageCount: number; bytes: number; lastUpdated?: string | null }
   >;
+  objects: SupabaseStorageObjectInfo[];
+  truncated?: boolean;
+  folderErrors?: string[];
+
+  privateDraftBucket?: string;
+  privateDraftBucketAvailable?: boolean;
+  privateDraftBucketIsPrivate?: boolean;
+  privateDraftUsedBytes?: number;
+  privateDraftFileCount?: number;
+  privateDraftImageCount?: number;
+  privateDraftByFolder?: Record<
+    StorageFolder,
+    { count: number; imageCount: number; bytes: number; lastUpdated?: string | null }
+  >;
+  privateDraftObjects?: SupabaseStorageObjectInfo[];
+  privateDraftTruncated?: boolean;
+  privateDraftFolderErrors?: string[];
+
+  combinedUsedBytes?: number;
+  combinedFileCount?: number;
+  combinedImageCount?: number;
+
+  maxFileSizeBytes: number;
+  allowedMimeTypes: string[];
   configuredQuotaBytes: number | null;
+  configuredRemainingBytes?: number | null;
+  configuredUsagePercent?: number | null;
   remainingBytes: number | null;
   usagePercent: number | null;
   quotaSource: 'env' | 'settings' | 'none';
   providerQuotaAvailable: boolean;
-  truncated?: boolean;
-  folderErrors?: string[];
+  providerQuotaBytes?: number | null;
+  providerPlan?: string | null;
+  providerQuotaIsIncludedLimit?: boolean;
+  providerQuotaSource?: 'supabase_management_api' | 'unavailable';
+  providerRemainingBytes?: number | null;
+  providerUsagePercent?: number | null;
+  providerQuotaNote?: string;
   lastUpdated?: string | null;
   generatedAt?: string;
   quotaNote: string;
-  objects: Array<{
-    path: string;
-    folder: StorageFolder;
-    name: string;
-    sizeBytes: number;
-    mimeType: string;
-    isImage: boolean;
-    updatedAt: string | null;
-    publicUrl: string | null;
-  }>;
 }
 
 function resolveCanonicalFolder(folder: StorageFolder): StorageFolder {
@@ -2335,7 +2363,13 @@ export async function fetchVisibleProductReviews(productId: string): Promise<Pro
         limit(100)
       )
     );
-    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReviewRecord, 'id'>) }));
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductReviewRecord, 'id'>) }));
+    list.sort((a, b) => {
+      const aMs = (a.createdAt as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
+      const bMs = (b.createdAt as { toMillis?: () => number } | null)?.toMillis?.() ?? 0;
+      return bMs - aMs;
+    });
+    return list;
   } catch {
     return [];
   }
@@ -2361,55 +2395,86 @@ export async function fetchEligibleDeliveredOrderForReview(
 
 export async function submitProductReview(params: {
   product: ProductRecord;
-  orderId: string;
+  orderId?: string | null;
   rating: number;
   title?: string;
   comment: string;
   customerName: string;
-}): Promise<void> {
+}): Promise<{ verifiedPurchase: boolean }> {
+  await auth.authStateReady();
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to submit a product review.');
   const rating = Math.min(5, Math.max(1, Math.round(params.rating)));
   const comment = params.comment.trim();
   if (comment.length < 5) throw new Error('Please write at least a short review (5+ characters).');
 
-  // Verify delivered order ownership before writing (also enforced in firestore.rules)
-  const orderSnap = await getDoc(doc(db, 'orders', params.orderId));
-  if (!orderSnap.exists()) {
-    throw new Error('Only customers with a delivered order containing this product can submit a review.');
-  }
-  const orderData = orderSnap.data() as OrderRecord;
-  const ownsDeliveredProduct =
-    orderData.customerId === user.uid &&
-    orderData.orderStatus === 'delivered' &&
-    (orderData.items || []).some((item) => item.productId === params.product.id);
-  if (!ownsDeliveredProduct) {
-    throw new Error('Only verified customers whose order has been delivered may review this product.');
+  // Optional verified delivered-order check: any signed-in customer may review,
+  // and verifiedPurchase is set to true strictly when backed by a delivered order.
+  let verifiedOrderId: string | null = null;
+  let verifiedPurchase = false;
+  if (params.orderId && /^[a-zA-Z0-9_-]{1,128}$/.test(params.orderId)) {
+    try {
+      const orderSnap = await getDoc(doc(db, 'orders', params.orderId));
+      if (orderSnap.exists()) {
+        const orderData = orderSnap.data() as OrderRecord;
+        const ownsDeliveredProduct =
+          orderData.customerId === user.uid &&
+          orderData.orderStatus === 'delivered' &&
+          (orderData.items || []).some((item) => item.productId === params.product.id);
+        if (ownsDeliveredProduct) {
+          verifiedOrderId = params.orderId;
+          verifiedPurchase = true;
+        }
+      }
+    } catch {
+      // Non-fatal: proceed as an unverified customer review if order lookup is unavailable.
+    }
   }
 
-  // Deterministic review ID prevents duplicate reviews per customer per product
+  // Deterministic review ID prevents duplicate reviews per customer per product.
   const reviewId = `${params.product.id}_${user.uid}`;
-  const existing = await getDoc(doc(db, 'productReviews', reviewId));
-  if (existing.exists()) {
-    throw new Error('You have already submitted a review for this product.');
+  try {
+    const existing = await getDoc(doc(db, 'productReviews', reviewId));
+    if (existing.exists()) {
+      throw new Error('You have already submitted a review for this product.');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already submitted')) throw err;
+    // Ignore transient read denial on non-existent docs; create rule enforces uniqueness.
+  }
+
+  const rawName = (
+    params.customerName ||
+    user.displayName ||
+    user.email?.split('@')[0] ||
+    'Customer'
+  ).trim();
+  const safeCustomerName = rawName.length >= 2 ? rawName.slice(0, 120) : 'Customer';
+  const safeTitle = (params.title || '').trim().slice(0, 140);
+
+  const payload: Record<string, unknown> = {
+    productId: params.product.id,
+    productSlug: String(params.product.slug || params.product.id).slice(0, 160),
+    productName: String(params.product.name || 'Product').slice(0, 160),
+    customerId: user.uid,
+    customerName: safeCustomerName,
+    rating,
+    comment: comment.slice(0, 1500),
+    verifiedPurchase,
+    status: 'visible',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (verifiedOrderId) {
+    payload.orderId = verifiedOrderId;
+  }
+  if (safeTitle) {
+    payload.title = safeTitle;
   }
 
   try {
-    await setDoc(doc(db, 'productReviews', reviewId), {
-      productId: params.product.id,
-      productSlug: params.product.slug,
-      productName: params.product.name,
-      orderId: params.orderId,
-      customerId: user.uid,
-      customerName: params.customerName.trim().slice(0, 120) || user.displayName || 'Customer',
-      rating,
-      title: (params.title || '').trim().slice(0, 140),
-      comment: comment.slice(0, 1500),
-      verifiedPurchase: true,
-      status: 'visible',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'productReviews', reviewId), payload);
+    return { verifiedPurchase };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `productReviews/${reviewId}`);
   }
@@ -2530,6 +2595,7 @@ export async function saveRunwayModelAdmin(
     editorialNote: String(input.editorialNote || '').trim().slice(0, 500),
     sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : 0,
     items: cleanItems,
+    showDetails: input.showDetails === undefined ? true : Boolean(input.showDetails),
     isPublished: Boolean(input.isPublished),
     isArchived: Boolean(input.isArchived),
     updatedAt: serverTimestamp(),
@@ -3001,6 +3067,65 @@ export async function initializeHomepageCmsFromDefaults(
     entityId: 'all',
     summary: 'Initialized Homepage CMS sections from current live storefront content',
   });
+}
+
+/**
+ * Safely moves a Draft-only public product image to `form-fit-private-drafts`
+ * and updates referencing Draft product documents ONLY after verified promotion.
+ */
+export async function migrateDraftOnlyProductImageToPrivateAdmin(params: {
+  storagePath: string;
+  draftProducts: ProductRecord[];
+}): Promise<{ bucket: string; storagePath: string; updatedProducts: number }> {
+  const promoted = await promoteProductImageVisibility({
+    storagePath: params.storagePath,
+    direction: 'unpublish',
+  });
+
+  let updatedProducts = 0;
+  for (const product of params.draftProducts) {
+    if (product.isPublished) continue; // Safety guard: never mutate published products here.
+    let changed = false;
+    const nextImages = (product.images || []).map((img) => {
+      const matches =
+        img.storagePath === params.storagePath ||
+        (Boolean(img.url) && img.url.includes(params.storagePath));
+      if (!matches) return img;
+      changed = true;
+      return {
+        ...img,
+        url: '',
+        storagePath: promoted.storagePath,
+        bucket: promoted.bucket,
+        isPrivateDraft: true,
+      };
+    });
+
+    const primaryMatches =
+      typeof product.primaryImageUrl === 'string' &&
+      product.primaryImageUrl.includes(params.storagePath);
+    if (changed || primaryMatches) {
+      await updateDoc(doc(db, 'products', product.id), {
+        images: nextImages,
+        ...(primaryMatches ? { primaryImageUrl: '' } : {}),
+        updatedAt: serverTimestamp(),
+      });
+      updatedProducts += 1;
+    }
+  }
+
+  await recordAuditLog({
+    action: 'MIGRATE_DRAFT_MEDIA_PRIVATE',
+    entityType: 'mediaAsset',
+    entityId: params.storagePath.slice(0, 128),
+    summary: `Moved draft-only image "${params.storagePath}" to private draft bucket (${updatedProducts} product record(s) updated)`,
+  });
+
+  return {
+    bucket: promoted.bucket,
+    storagePath: promoted.storagePath,
+    updatedProducts,
+  };
 }
 
 
